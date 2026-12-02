@@ -16,6 +16,10 @@ enum ChatDev {
     /// `@stop=<seconds>` (press Stop that long into the next turn), `@debug`
     /// (toggle the debug pane), `@wait=<seconds>`, `@home` (go back to the
     /// chat list), `@resume` (close the chat and open it again).
+    /// Set by the autopilot's `@offline` step: every channel fails as an
+    /// unreachable server would, until `@online`.
+    static var offline = ProcessInfo.processInfo.environment["SSHM_CHAT_OFFLINE"] == "1"
+
     static var isAutopilot: Bool {
         !(ProcessInfo.processInfo.environment["SSHM_CHAT_AUTOPILOT"] ?? "").isEmpty
     }
@@ -112,6 +116,16 @@ enum ChatDev {
             } else if step == "@sendnow" {
                 c.sendQueuedNow()
                 after(1.0) { snap("sendnow"); next() }
+            } else if step == "@offline" {
+                ChatDev.offline = true
+                c.simulateDrop()
+                after(1.0) { snap("offline"); next() }
+            } else if step == "@online" {
+                ChatDev.offline = false
+                after(0.2) { next() }
+            } else if step == "@reconnect" {
+                c.reconnect()
+                after(1.5) { snap("reconnect"); next() }
             } else if step == "@debug" {
                 c.view.perform(Selector(("toggleDebugForTesting")))
                 after(0.6) { snap("debug"); next() }
@@ -192,6 +206,7 @@ enum ChatDev {
     static let model: String? = nil
     static let isAutopilot = false
     static let localShell = false
+    static let offline = false
     static func startAutopilot(_ window: MainWindowController) {}
     #endif
 }

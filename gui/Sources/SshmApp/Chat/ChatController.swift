@@ -91,6 +91,15 @@ final class ChatController {
                             transcript: log.replay(endTurn: !durable))
         self.record.durable = durable
         durableTransport?.onProgress = { [weak self] n in self?.linesRead(n) }
+        durableTransport?.onStartedFresh = { [weak self] in self?.engine.remoteStartedFresh() }
+        // coming back to the app is a good moment to try a lost connection again
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, case .disconnected = self.engine.state else { return }
+            self.retries = min(self.retries, 1)
+            self.scheduleReconnect()
+        }
         self.durableTransport = durableTransport
 
         engine.onSessionID = { [weak self] sid in
@@ -106,6 +115,10 @@ final class ChatController {
     }
 
     private weak var durableTransport: DurableTransport?
+    private var activeObserver: NSObjectProtocol?
+    deinit {
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+    }
 
     /// Development only: lose the connection as a network drop would.
     func simulateDrop() { durableTransport?.simulateDrop() }
@@ -303,7 +316,16 @@ final class ChatController {
             view.refreshQueue()
             return
         }
-        if case .disconnected = engine.state { engine.reconnect() }
+        if case .disconnected = engine.state {
+            engine.reconnect()
+            // the turn that was running when the connection dropped is still
+            // going on the server; this message waits behind it
+            if engine.state == .working {
+                queued.append(text)
+                view.refreshQueue()
+                return
+            }
+        }
         engine.send(text)
         updateRecord {
             if $0.title == "New chat" { $0.title = chatTitle(from: text) }
@@ -349,7 +371,10 @@ final class ChatController {
         NotificationCenter.default.post(name: .chatsChanged, object: nil)
     }
 
-    func reconnect() { engine.reconnect() }
+    func reconnect() {
+        retries = 0
+        engine.reconnect()
+    }
 
     func setPreset(_ preset: PermissionPreset) {
         guard preset != self.preset else { return }

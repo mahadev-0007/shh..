@@ -1,14 +1,15 @@
-# shh 1.4.1
+# shh 1.4.2
 
-Attach files in chat, and send a queued message without waiting.
+A chat no longer loses what Claude wrote while the connection was down.
 
-- **Attach files and pictures to a chat message.** Use the new Attach button,
-  drop files onto the conversation, or paste a file or a screenshot into the
-  message box. They are copied to the server when you send, and Claude opens
-  them from there. Works when starting a new chat too.
-- **Send now.** A message queued while Claude is busy has a Send now button:
-  it stops what Claude is doing and sends your message straight away.
-- **Fixed:** a long multi-line message could show as an empty bubble.
-
-Attached files go to `~/.sshclaude/uploads` on the server. Folders and files
-over 200 MB are not attached; copy those in Files.
+- **Reopening shh while the server is out of reach.** The chat now shows as
+  disconnected, keeps trying, and collects everything Claude wrote in the
+  meantime once the server is back. Before, it looked as if the reply had
+  never happened.
+- **If Claude Code stopped on the server while you were away,** what it had
+  already written is still fetched and shown.
+- **A message sent right after a drop is no longer swallowed.** It waits
+  behind the turn that is still running on the server and goes out when that
+  turn ends.
+- Coming back to shh retries a lost connection straight away, and the
+  Reconnect button starts a fresh round of tries.

@@ -20,6 +20,10 @@ enum ChatSSH {
     /// A long-lived exec channel with stdin, stdout and stderr streaming.
     static func channel(server: Server, command: String) -> ProcessChannel {
         if ChatDev.localShell {
+            if ChatDev.offline {
+                return ProcessChannel(executable: "/bin/sh", arguments: ["-c",
+                    "echo 'ssh: connect to host test port 22: Operation timed out' >&2; exit 255"])
+            }
             return ProcessChannel(executable: "/bin/sh", arguments: ["-c", command])
         }
         let args = arguments(for: server, command: command)
@@ -36,7 +40,10 @@ enum ChatSSH {
     static func run(server: Server, command: String, input: Data? = nil,
                     completion: @escaping (Result<String, Error>) -> Void) {
         if ChatDev.localShell {
-            RemoteExec.run("/bin/sh", args: ["-c", command], password: nil, input: input,
+            let script = ChatDev.offline
+                ? "echo 'ssh: connect to host test port 22: Operation timed out' >&2; exit 255"
+                : command
+            RemoteExec.run("/bin/sh", args: ["-c", script], password: nil, input: input,
                            completion: completion)
             return
         }

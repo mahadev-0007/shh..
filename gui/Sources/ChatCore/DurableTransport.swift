@@ -22,6 +22,8 @@ public final class DurableTransport: ChatTransport {
     public var onClosed: ((Int32) -> Void)?
     /// The count of lines read from out.jsonl changed; save it.
     public var onProgress: ((Int) -> Void)?
+    /// `open` found no running Claude Code and started a new one.
+    public var onStartedFresh: (() -> Void)?
 
     public typealias Utility = (_ command: String, _ input: Data?,
                                 _ done: @escaping (Result<String, Error>) -> Void) -> Void
@@ -129,6 +131,7 @@ public final class DurableTransport: ChatTransport {
             case "attached", "started":
                 self.startReader(remoteLines: lines)
                 self.flush()
+                if state == "started" { self.onStartedFresh?() }
             case "notmux":
                 self.fallBack(resume: resume)
             case "nodir":
@@ -160,6 +163,20 @@ public final class DurableTransport: ChatTransport {
             if state == "attached" {
                 self.startReader(remoteLines: lines)
                 done(true)
+            } else if state.hasPrefix("unreachable:") {
+                // Not "nothing running": we could not look. A chat that has
+                // read output before reports a dropped connection instead, so
+                // it reconnects and collects what it missed.
+                self.onStderr?(String(state.dropFirst(12)))
+                if self.linesRead > 0 {
+                    self.everAttached = true
+                    self.onClosed?(255)
+                } else {
+                    done(false)
+                }
+            } else if lines > self.linesRead {
+                // Claude Code has gone, but it wrote more than we have read
+                self.catchUp(generation: mine) { done(false) }
             } else {
                 done(false)
             }
@@ -236,6 +253,26 @@ public final class DurableTransport: ChatTransport {
             reader = nil
             onStderr?("Could not start ssh: \(error.localizedDescription)")
             onClosed?(127)
+        }
+    }
+
+    /// Read what is left in out.jsonl once, without following it. For when
+    /// Claude Code is no longer running but wrote more than was read.
+    private func catchUp(generation mine: Int, _ done: @escaping () -> Void) {
+        utility("tail -n +\(linesRead + 1) \(dir)/out.jsonl", nil) { [weak self] result in
+            guard let self, self.generation == mine else { return }
+            if case .success(let text) = result {
+                // the last piece is either empty or a line still being written
+                var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+                if !lines.isEmpty { lines.removeLast() }
+                for line in lines {
+                    self.linesRead += 1
+                    self.onProgress?(self.linesRead)
+                    if line.isEmpty || line.hasPrefix("{\"type\":\"shh_exit\"") { continue }
+                    self.onLine?(String(line))
+                }
+            }
+            done()
         }
     }
 

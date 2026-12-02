@@ -258,6 +258,7 @@ public final class ChatEngine {
         transport.send(line)
         turn += 1
         interruptSent = false
+        awaitingOutlivedTurn = false
         emit([transcript.addUser(text)])
         state = .working
     }
@@ -291,7 +292,22 @@ public final class ChatEngine {
         // with a durable transport the turn carried on without us; its output
         // is about to arrive, result line included
         state = turnOutlivedDrop ? .working : .ready
+        awaitingOutlivedTurn = turnOutlivedDrop
         turnOutlivedDrop = false
+    }
+    /// Reconnected expecting the rest of a turn that ran on without us.
+    private var awaitingOutlivedTurn = false
+
+    /// The transport found Claude Code gone and started it again. A turn we
+    /// were waiting on will never finish; say so instead of waiting forever.
+    public func remoteStartedFresh() {
+        guard awaitingOutlivedTurn, state == .working else { return }
+        awaitingOutlivedTurn = false
+        emit(transcript.endTurn() + [transcript.addNotice(
+            "Claude Code was no longer running on the server, so that turn did not "
+            + "finish. Anything it had written is shown above.", isError: true)])
+        state = .ready
+        onTurnEnd?(false); onTurnDone?(false)
     }
 
     /// For a chat reopened from its log: if Claude Code is still running on
@@ -383,6 +399,7 @@ public final class ChatEngine {
             onSessionID?(sid)
         }
         if case .result(let r) = event {
+            awaitingOutlivedTurn = false
             emit(changes)
             interruptSent = false
             if state == .working { state = transport.isOpen ? .ready : .idle }
@@ -414,7 +431,8 @@ public final class ChatEngine {
             // only the connection is gone; Claude Code is still working
             let message = Self.explain(exit: code, stderr: recentStderr)
             note(.note, "connection lost; Claude Code keeps running on the server")
-            turnOutlivedDrop = wasWorking
+            // also a chat reopened mid-turn that could not reach the server yet
+            turnOutlivedDrop = wasWorking || transcript.turnActive
             state = .disconnected(message)
             return
         }
