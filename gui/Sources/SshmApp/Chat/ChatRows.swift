@@ -28,6 +28,9 @@ final class ChatTextView: NSTextView {
         v.isAutomaticLinkDetectionEnabled = false
         v.linkTextAttributes = [.cursor: NSCursor.pointingHand]
         v.translatesAutoresizingMaskIntoConstraints = false
+        // redraw whenever the frame changes: a bubble is first sized off screen
+        // and narrow, and a layer drawn then would otherwise be kept as it was
+        v.layerContentsRedrawPolicy = .duringViewResize
         v.setContentHuggingPriority(.required, for: .vertical)
         v.setContentCompressionResistancePriority(.required, for: .vertical)
         v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -53,6 +56,7 @@ final class ChatTextView: NSTextView {
             lastWidth = newSize.width
             invalidateIntrinsicContentSize()
         }
+        needsDisplay = true
     }
 
     /// The width this text would take on one line, capped.
@@ -203,9 +207,13 @@ final class UserRow: NSView, ChatRow {
 
     override func layout() {
         // the bubble hugs short messages and stops at 80% of the column
+        guard bounds.width > 1 else { super.layout(); return }
         let limit = max(80, bounds.width * 0.8 - 26)
         let wanted = text.naturalWidth(limit: limit) + 26
-        if abs(width.constant - wanted) > 0.5 { width.constant = wanted }
+        if abs(width.constant - wanted) > 0.5 {
+            width.constant = wanted
+            text.needsDisplay = true
+        }
         super.layout()
     }
 }

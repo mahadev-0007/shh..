@@ -181,6 +181,12 @@ final class ChatComposer: ThemedView, NSTextViewDelegate {
     private var historyIndex: Int?
     private var draft = ""
     private var focused = false
+
+    /// Files that go up to the server with the next message.
+    private(set) var attachments: [URL] = []
+    private let attachButton = ChipButton("Attach", symbol: "paperclip")
+    private let attachRow = NSStackView()
+    private var attachHeight: NSLayoutConstraint!
     private static let minInput: CGFloat = 36
 
     init(placeholder text: String) {
@@ -216,6 +222,16 @@ final class ChatComposer: ThemedView, NSTextViewDelegate {
         input.onEscape = { [weak self] in
             if self?.isWorking == true { self?.onStop?() }
         }
+        input.onAttach = { [weak self] in self?.attach($0) }
+        attachButton.toolTip = "Attach files or pictures. They are copied to the server "
+            + "when you send. You can also drop or paste them here."
+        attachButton.onClick = { [weak self] in self?.chooseFiles() }
+        attachRow.spacing = 6
+        attachRow.alignment = .centerY
+        attachRow.translatesAutoresizingMaskIntoConstraints = false
+        attachRow.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        attachHeight = attachRow.heightAnchor.constraint(equalToConstant: 0)
+        registerForDraggedTypes(ChatAttachments.dragTypes)
         inputScroll.documentView = input
         inputScroll.drawsBackground = false
         inputScroll.hasVerticalScroller = true
@@ -244,12 +260,14 @@ final class ChatComposer: ThemedView, NSTextViewDelegate {
         serverChip.isQuiet = true
         modelChip.isQuiet = true
         modelChip.toolTip = "Which Claude model answers"
-        let chips = NSStackView(views: [folderChip, serverChip, presetChip, modelChip])
+        let chips = NSStackView(views: [folderChip, serverChip, presetChip, modelChip,
+                                        attachButton])
         chips.spacing = 6
         chips.translatesAutoresizingMaskIntoConstraints = false
 
         addSubview(inputScroll)
         addSubview(placeholder)
+        addSubview(attachRow)
         addSubview(chips)
         addSubview(buttons)
 
@@ -263,7 +281,11 @@ final class ChatComposer: ThemedView, NSTextViewDelegate {
 
             // the same gap to the right and below, so the button sits evenly in
             // the rounded corner
-            buttons.topAnchor.constraint(equalTo: inputScroll.bottomAnchor, constant: 4),
+            attachRow.topAnchor.constraint(equalTo: inputScroll.bottomAnchor, constant: 2),
+            attachRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            attachRow.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
+            attachHeight,
+            buttons.topAnchor.constraint(equalTo: attachRow.bottomAnchor, constant: 4),
             buttons.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             buttons.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
             buttons.heightAnchor.constraint(equalToConstant: 32),
@@ -308,11 +330,71 @@ final class ChatComposer: ThemedView, NSTextViewDelegate {
 
     private func submit() {
         let text = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty || !attachments.isEmpty else { return }
         guard onSubmit?(text) == true else { return }
         historyIndex = nil
+        // a shell command takes no files; they wait for the next message
+        if !text.hasPrefix("!") { attachments = []; refreshAttachments() }
         self.text = ""
         Motion.pop(sendButton, scale: 0.9)
+    }
+
+    // MARK: - attachments
+
+    func attach(_ urls: [URL]) {
+        for url in urls where !attachments.contains(url) { attachments.append(url) }
+        refreshAttachments()
+    }
+
+    private func chooseFiles() {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Attach"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK else { return }
+            self?.attach(panel.urls)
+            self?.focus()
+        }
+    }
+
+    private func refreshAttachments() {
+        let shown = attachments.prefix(4)
+        var views: [NSView] = shown.map { url in
+            let chip = ChipButton(url.lastPathComponent, symbol: "xmark")
+            chip.toolTip = "Remove \(url.path)"
+            chip.onClick = { [weak self] in
+                self?.attachments.removeAll { $0 == url }
+                self?.refreshAttachments()
+            }
+            return chip
+        }
+        if attachments.count > shown.count {
+            let more = NSTextField(labelWithString: "+\(attachments.count - shown.count) more")
+            more.font = Fonts.caption
+            more.textColor = Text.secondary
+            views.append(more)
+        }
+        attachRow.setViews(views, in: .leading)
+        let h: CGFloat = attachments.isEmpty ? 0 : 26
+        if abs(attachHeight.constant - h) > 0.5 {
+            Motion.layout(superview, duration: Motion.quick) { self.attachHeight.constant = h }
+        }
+        textDidChange(Notification(name: NSText.didChangeNotification))
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        ChatAttachments.hasFiles(sender.draggingPasteboard) ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = ChatAttachments.urls(from: sender.draggingPasteboard),
+              !urls.isEmpty else { return false }
+        attach(urls)
+        focus()
+        return true
     }
 
     /// Up and down walk the `!` history while the field is empty or holds a
@@ -350,6 +432,7 @@ final class ChatComposer: ThemedView, NSTextViewDelegate {
             Motion.layout(superview, duration: Motion.quick) { self.inputHeight.constant = h }
         }
         let ready = !input.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !attachments.isEmpty
         sendButton.animator().alphaValue = ready ? 1 : 0.45
     }
 }

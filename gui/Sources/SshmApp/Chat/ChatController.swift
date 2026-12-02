@@ -187,8 +187,12 @@ final class ChatController {
     // MARK: - input
 
     /// Whatever was typed in the input bar. `!` means a shell command.
-    func submit(_ raw: String) {
+    func submit(_ raw: String, attachments: [URL] = []) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !attachments.isEmpty, !text.hasPrefix("!") {
+            sendWithAttachments(text, attachments)
+            return
+        }
         guard !text.isEmpty else { return }
         if text.hasPrefix("!") {
             let command = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
@@ -198,8 +202,45 @@ final class ChatController {
         sendToClaude(text)
     }
 
+    /// Files being copied to the server for a message that is about to go.
+    private(set) var uploading = 0
+
+    /// Copy the files up first, then send the message with their paths in it.
+    private func sendWithAttachments(_ text: String, _ urls: [URL]) {
+        uploading += urls.count
+        view.refreshQueue()
+        ChatAttachments.upload(urls, server: server) { [weak self] result in
+            guard let self else { return }
+            self.uploading -= urls.count
+            self.view.refreshQueue()
+            switch result {
+            case .success(let paths):
+                self.sendToClaude(ChatAttachments.message(text, paths: paths))
+            case .failure(let e):
+                self.engine.addNotice("The upload failed, so the message was not sent. "
+                                      + e.localizedDescription, isError: true)
+                self.view.restoreDraft(text: text, attachments: urls)
+            }
+        }
+    }
+
     /// Messages typed while Claude was busy, sent in order as turns finish.
     private(set) var queued: [String] = []
+    /// "Send now" was pressed: the turn being stopped still hands over to the queue.
+    private var forceNext = false
+
+    /// Don't wait for the turn to end: interrupt it and send the next queued message.
+    func sendQueuedNow() {
+        guard !queued.isEmpty else { return }
+        guard engine.state == .working else {
+            let next = queued.removeFirst()
+            view.refreshQueue()
+            sendToClaude(next)
+            return
+        }
+        forceNext = true
+        engine.stop()
+    }
 
     var model: String? {
         store.workspace(server: server.name, projectDir: record.projectDir).model
@@ -223,7 +264,10 @@ final class ChatController {
     }
     private var restartPending = false
 
-    private func turnDone(_ ok: Bool) {
+    private func turnDone(_ finished: Bool) {
+        // a turn interrupted by "Send now" counts as finished for the queue
+        let ok = finished || forceNext
+        forceNext = false
         if restartPending {
             restartPending = false
             engine.restart()
@@ -270,6 +314,7 @@ final class ChatController {
     func stop() {
         // stopping means stop: nothing queued should fire afterwards
         if !queued.isEmpty { clearQueue() }
+        forceNext = false
         engine.stop()
     }
 

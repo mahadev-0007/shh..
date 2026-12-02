@@ -88,6 +88,30 @@ enum ChatDev {
                 stopAfter = Double(step.dropFirst(6)); next()
             } else if step.hasPrefix("@wait=") {
                 after(Double(step.dropFirst(6)) ?? 1) { snap("wait"); next() }
+            } else if step.hasPrefix("@up=") {
+                // scroll the conversation up from the bottom by that many points
+                func find(_ v: NSView) -> NSScrollView? {
+                    if let s = v as? NSScrollView, s.documentView?.isFlipped == true,
+                       s.frame.height > 200 { return s }
+                    for sub in v.subviews { if let s = find(sub) { return s } }
+                    return nil
+                }
+                if let s = find(c.view), let doc = s.documentView {
+                    let y = max(0, doc.frame.height - s.contentView.bounds.height
+                                   - (Double(step.dropFirst(4)) ?? 0))
+                    s.contentView.scroll(to: NSPoint(x: 0, y: y))
+                    s.reflectScrolledClipView(s.contentView)
+                }
+                after(0.6) { snap("up"); next() }
+            } else if step.hasPrefix("@sendfile=") {
+                // "@sendfile=<local path>::<message>": a message with one attachment
+                let parts = String(step.dropFirst(10)).components(separatedBy: "::")
+                c.submit(parts.count > 1 ? parts[1] : "",
+                         attachments: [URL(fileURLWithPath: parts[0])])
+                after(1.5) { snap("sendfile"); next() }
+            } else if step == "@sendnow" {
+                c.sendQueuedNow()
+                after(1.0) { snap("sendnow"); next() }
             } else if step == "@debug" {
                 c.view.perform(Selector(("toggleDebugForTesting")))
                 after(0.6) { snap("debug"); next() }

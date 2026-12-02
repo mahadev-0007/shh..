@@ -50,7 +50,7 @@ final class ChatServerInfo {
 /// the first message creates the chat.
 final class NewChatView: ThemedView {
     /// server, folder, permissions, first message
-    var onStart: ((ServerVM, String, PermissionPreset, String?, String) -> Void)?
+    var onStart: ((ServerVM, String, PermissionPreset, String?, String, [URL]) -> Void)?
     /// Ask for a folder with the remote browser; call back with the choice.
     var onBrowse: ((ServerVM, String, @escaping (String) -> Void) -> Void)?
     var onAddServer: (() -> Void)?
@@ -405,7 +405,7 @@ final class NewChatView: ThemedView {
             }
             return false
         }
-        onStart?(server, dir, preset, model, text)
+        onStart?(server, dir, preset, model, text, composer.attachments)
         return true
     }
 }
@@ -436,7 +436,7 @@ final class ChatRootPageVC: PageViewController, NavigatingPage {
             browser.onPick = done
             self?.presentAsSheet(browser)
         }
-        v.onStart = { [weak self] server, dir, preset, model, text in
+        v.onStart = { [weak self] server, dir, preset, model, text, files in
             guard let self else { return }
             self.manager.store.updateWorkspace(server: server.slug, projectDir: dir) {
                 $0.preset = preset
@@ -445,7 +445,7 @@ final class ChatRootPageVC: PageViewController, NavigatingPage {
             guard let chat = self.manager.newChat(server: server.server, projectDir: dir)
             else { return }
             self.manager.select(chat.record.id)
-            chat.submit(text)
+            chat.submit(text, attachments: files)
         }
         return v
     }

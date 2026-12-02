@@ -54,6 +54,9 @@ public enum PermissionPreset: String, Codable, CaseIterable {
         "Bash(pytest:*)", "Bash(cargo test:*)", "Bash(cargo check:*)", "Bash(go test:*)",
     ]
 
+    /// Files attached to a message are copied here; reading them needs no asking.
+    public static let readUploads = "Read(~/.sshclaude/uploads/**)"
+
     /// The next wider preset, for "Re-run with more permissions".
     public var wider: PermissionPreset? {
         switch self {
@@ -108,7 +111,7 @@ public enum ClaudeCommand {
         switch l.preset {
         case .acceptEdits:
             parts += ["--permission-mode", "acceptEdits"]
-            allowed = PermissionPreset.safeBash + allowed
+            allowed = PermissionPreset.safeBash + [PermissionPreset.readUploads] + allowed
         case .ask:
             break
         case .plan:

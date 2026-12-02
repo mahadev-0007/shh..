@@ -25,8 +25,37 @@ final class ChatInputTextView: NSTextView {
         }
     }
 
-    // typed and pasted text is always plain
-    override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
+    /// Files or a picture pasted or dropped here become attachments.
+    var onAttach: (([URL]) -> Void)?
+
+    // typed and pasted text is always plain; a pasted file or picture is attached
+    override func paste(_ sender: Any?) {
+        if onAttach != nil, let urls = ChatAttachments.urls(from: .general), !urls.isEmpty {
+            onAttach?(urls)
+            return
+        }
+        pasteAsPlainText(sender)
+    }
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        super.acceptableDragTypes + ChatAttachments.dragTypes
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        ChatAttachments.hasFiles(sender.draggingPasteboard) ? .copy : super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        ChatAttachments.hasFiles(sender.draggingPasteboard) ? .copy : super.draggingUpdated(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let urls = ChatAttachments.urls(from: sender.draggingPasteboard), !urls.isEmpty {
+            onAttach?(urls)
+            return true
+        }
+        return super.performDragOperation(sender)
+    }
 }
 
 /// The whole chat screen for one chat.
@@ -61,6 +90,8 @@ final class ChatView: ThemedView {
     /// "2 messages queued", above the box while Claude is busy.
     private let queueStrip = NSStackView()
     private let queueLabel = NSTextField(labelWithString: "")
+    private let sendNow = ChipButton("Send now", symbol: "arrow.up")
+    private let unqueue = ChipButton("Cancel", symbol: "xmark")
 
     // debug
     private let debugPane = ChatBox(radius: 10)
@@ -220,9 +251,10 @@ final class ChatView: ThemedView {
         queueLabel.textColor = Text.secondary
         queueLabel.truncates(.byTruncatingTail)
         queueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let unqueue = ChipButton("Cancel", symbol: "xmark")
+        sendNow.onClick = { [weak self] in self?.controller.sendQueuedNow() }
+        sendNow.toolTip = "Stop what Claude is doing and send this now"
         unqueue.onClick = { [weak self] in self?.controller.clearQueue() }
-        queueStrip.setViews([queueLabel, unqueue], in: .leading)
+        queueStrip.setViews([queueLabel, sendNow, unqueue], in: .leading)
         queueStrip.spacing = Space.sm
         queueStrip.isHidden = true
 
@@ -234,6 +266,7 @@ final class ChatView: ThemedView {
         hint.truncates(.byTruncatingTail)
         hint.translatesAutoresizingMaskIntoConstraints = false
 
+        registerForDraggedTypes(ChatAttachments.dragTypes)
         for v in [header, headerRule, scroll!, empty, debugPane, queueStrip, composer, hint] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
@@ -342,11 +375,36 @@ final class ChatView: ThemedView {
     /// Show what is waiting to be sent once the current turn ends.
     func refreshQueue() {
         let n = controller.queued.count
-        if n > 0 {
+        let up = controller.uploading
+        if up > 0 {
+            queueLabel.stringValue = "Uploading \(up) file\(up == 1 ? "" : "s") to "
+                + "\(controller.serverTitle)…"
+        } else if n > 0 {
             queueLabel.stringValue = (n == 1 ? "Queued: " : "\(n) queued, next: ")
-                + (controller.queued.first ?? "")
+                + (controller.queued.first ?? "").replacingOccurrences(of: "\n", with: " ")
         }
-        Motion.setVisible(queueStrip, n > 0, in: self)
+        sendNow.isHidden = up > 0 || n == 0
+        unqueue.isHidden = up > 0 || n == 0
+        Motion.setVisible(queueStrip, n > 0 || up > 0, in: self)
+    }
+
+    /// An upload failed: put the message back so nothing typed is lost.
+    func restoreDraft(text: String, attachments: [URL]) {
+        if composer.text.isEmpty { composer.text = text }
+        composer.attach(attachments)
+    }
+
+    // files dropped anywhere on the conversation are attached to the next message
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        ChatAttachments.hasFiles(sender.draggingPasteboard) ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let urls = ChatAttachments.urls(from: sender.draggingPasteboard),
+              !urls.isEmpty else { return false }
+        composer.attach(urls)
+        composer.focus()
+        return true
     }
 
     private func stateChanged() {
@@ -563,7 +621,7 @@ final class ChatView: ThemedView {
     private func submit(_ text: String) -> Bool {
         // a message typed while Claude is busy waits its turn; the controller
         // queues it. A shell command runs right away, alongside.
-        controller.submit(text)
+        controller.submit(text, attachments: composer.attachments)
         return true
     }
 
