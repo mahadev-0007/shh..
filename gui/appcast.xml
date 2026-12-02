@@ -5,6 +5,31 @@
         <description>Updates for ArkConnect</description>
         <language>en</language>
         <item>
+            <title>1.4.4</title>
+            <pubDate>Wed, 02 Dec 2026 16:37:36 +0000</pubDate>
+            <sparkle:version>49</sparkle:version>
+            <sparkle:shortVersionString>1.4.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+
+Sub-agents in chat are now shown properly.
+
+- **An agents list above the message box.** Every agent and background
+  command Claude starts is listed: who is working, who has finished, who
+  failed or was stopped, what each is doing right now, and how many tools,
+  tokens and minutes it has used. Click one to jump to it in the conversation.
+- **Each sub-agent has its own card** in the conversation, with the task it
+  was given, every step it took and the report it sent back.
+- **Background agents are followed until they finish,** and the chat's status
+  says how many agents and commands are still running instead of looking idle.
+- **When a background agent reports back and Claude carries on by itself,**
+  the chat shows it as working, with Stop available, like any other turn.]]></description>
+            <enclosure url="https://github.com/mahadev-0007/shh../releases/download/v1.4.4/shh-1.4.4.zip"
+                       length="6961253"
+                       type="application/octet-stream"
+                       sparkle:edSignature="viZyL6ZnUptLIHsnwacLVngVQ6Sx4zFfNVxN1E3eZkXdpVMzW190WEEiXBHgpdxfbblXmQe9csEOmkDvBgJCAQ==" />
+        </item>
+        <item>
             <title>1.4.2</title>
             <pubDate>Wed, 02 Dec 2026 16:14:27 +0000</pubDate>
             <sparkle:version>43</sparkle:version>
