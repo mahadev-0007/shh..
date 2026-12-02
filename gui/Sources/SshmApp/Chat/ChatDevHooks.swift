@@ -18,6 +18,8 @@ enum ChatDev {
     /// chat list), `@resume` (close the chat and open it again).
     /// Set by the autopilot's `@offline` step: every channel fails as an
     /// unreachable server would, until `@online`.
+    /// SSHM_CHAT_EXPAND=1 opens subagent cards, for screenshots.
+    static let expandAgents = ProcessInfo.processInfo.environment["SSHM_CHAT_EXPAND"] == "1"
     static var offline = ProcessInfo.processInfo.environment["SSHM_CHAT_OFFLINE"] == "1"
 
     static var isAutopilot: Bool {
@@ -207,6 +209,7 @@ enum ChatDev {
     static let isAutopilot = false
     static let localShell = false
     static let offline = false
+    static let expandAgents = false
     static func startAutopilot(_ window: MainWindowController) {}
     #endif
 }

@@ -1,15 +1,12 @@
-# shh 1.4.2
+# shh 1.4.3
 
-A chat no longer loses what Claude wrote while the connection was down.
+Sub-agents in chat are now shown properly.
 
-- **Reopening shh while the server is out of reach.** The chat now shows as
-  disconnected, keeps trying, and collects everything Claude wrote in the
-  meantime once the server is back. Before, it looked as if the reply had
-  never happened.
-- **If Claude Code stopped on the server while you were away,** what it had
-  already written is still fetched and shown.
-- **A message sent right after a drop is no longer swallowed.** It waits
-  behind the turn that is still running on the server and goes out when that
-  turn ends.
-- Coming back to shh retries a lost connection straight away, and the
-  Reconnect button starts a fresh round of tries.
+- **Each sub-agent has its own card.** It shows what the agent was asked,
+  what it is doing right now, how many tools it has used and for how long.
+  Open the card for the full task, every step, and the agent's report.
+- **Background agents are followed until they finish.** Their card keeps
+  spinning after the reply ends, and the chat's status reads "1 agent in the
+  background" instead of looking idle.
+- **When a background agent reports back and Claude carries on by itself,**
+  the chat shows it as working, with Stop available, like any other turn.

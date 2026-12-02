@@ -81,6 +81,57 @@ final class ChatCoreTests: XCTestCase {
         XCTAssertFalse(t.turnActive)
     }
 
+    func testSubagentIsFollowedOnItsCard() throws {
+        var t = Transcript()
+        t.addUser("look it up")
+        func feed(_ line: String) throws { _ = t.apply(try StreamEvent.parse(line)) }
+        try feed(#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"ag1","name":"Agent","input":{"subagent_type":"Explore","description":"Find the config","prompt":"Where is it?","run_in_background":false}}]}}"#)
+        try feed(#"{"type":"assistant","parent_tool_use_id":"ag1","message":{"id":"m2","content":[{"type":"tool_use","id":"in1","name":"Read","input":{"file_path":"/srv/app/settings.py"}}]}}"#)
+        try feed(#"{"type":"system","subtype":"task_progress","tool_use_id":"ag1","usage":{"total_tokens":3565,"tool_uses":1,"duration_ms":2088},"last_tool_name":"Read"}"#)
+        try feed(#"{"type":"user","parent_tool_use_id":"ag1","message":{"content":[{"type":"tool_result","tool_use_id":"in1","content":"ok"}]}}"#)
+        try feed(#"{"type":"assistant","parent_tool_use_id":"ag1","message":{"id":"m3","content":[{"type":"text","text":"It is in settings.py."}]}}"#)
+
+        // nothing of the subagent's own becomes a row
+        XCTAssertEqual(t.items.count, 2)
+        guard case .tool(let running) = t.items[1], let run = running.agent else { return XCTFail() }
+        XCTAssertTrue(running.isBusy)
+        XCTAssertEqual(run.title, "Find the config")
+        XCTAssertEqual(run.steps.map(\.name), ["Read"])
+        XCTAssertEqual(run.steps[0].status, .done)
+        XCTAssertEqual(run.toolUses, 1)
+        XCTAssertEqual(run.durationMS, 2088)
+        XCTAssertEqual(run.lastText, "It is in settings.py.")
+
+        try feed(#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"ag1","content":"settings.py"}]}}"#)
+        guard case .tool(let done) = t.items[1] else { return XCTFail() }
+        XCTAssertFalse(done.isBusy)
+        XCTAssertEqual(done.agent?.finished, true)
+        XCTAssertEqual(done.result, "settings.py")
+    }
+
+    func testBackgroundAgentStaysBusyUntilItReports() throws {
+        var t = Transcript()
+        t.addUser("check both")
+        func feed(_ line: String) throws { _ = t.apply(try StreamEvent.parse(line)) }
+        try feed(#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"bg1","name":"Agent","input":{"subagent_type":"general-purpose","description":"Audit logs","prompt":"p","run_in_background":true}}]}}"#)
+        // the tool call returns at once; the agent has only been launched
+        try feed(#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"bg1","content":"Launched."}]}}"#)
+        try feed(#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"t1"}]}"#)
+        try feed(#"{"type":"result","subtype":"success","is_error":false,"result":"Started.","session_id":"s"}"#)
+        guard case .tool(let launched) = t.items[1] else { return XCTFail() }
+        XCTAssertEqual(launched.status, .done)
+        XCTAssertTrue(launched.isBusy, "a launched background agent is still working")
+        XCTAssertEqual(t.backgroundAgents, 1)
+
+        try feed(#"{"type":"system","subtype":"task_notification","tool_use_id":"bg1","status":"completed","summary":"Nothing unusual.","usage":{"total_tokens":900,"tool_uses":4,"duration_ms":61000}}"#)
+        try feed(#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#)
+        guard case .tool(let done) = t.items[1] else { return XCTFail() }
+        XCTAssertFalse(done.isBusy)
+        XCTAssertEqual(done.agent?.report, "Nothing unusual.")
+        XCTAssertEqual(done.agent?.toolUses, 4)
+        XCTAssertEqual(t.backgroundAgents, 0)
+    }
+
     func testSubagentEventsStayOutOfTheList() throws {
         var t = Transcript()
         let changes = t.apply(try StreamEvent.parse(#"""

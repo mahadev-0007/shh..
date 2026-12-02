@@ -345,6 +345,7 @@ final class ChatView: ThemedView {
     private func wire() {
         engine.onChanges = { [weak self] in self?.apply($0) }
         engine.onState = { [weak self] _ in self?.stateChanged() }
+        engine.onBackground = { [weak self] _ in self?.stateChanged() }
         engine.onRawLine = { [weak self] direction, line, malformed in
             self?.debug(direction, line, malformed: malformed)
         }
@@ -420,7 +421,15 @@ final class ChatView: ThemedView {
         case .idle:
             statusDot.set(.idle); statusLabel.stringValue = "Not running"
         case .ready:
-            statusDot.set(.online); statusLabel.stringValue = "Connected"
+            // the turn is over, but agents it started may still be going
+            let n = engine.transcript.backgroundAgents
+            if n > 0 {
+                statusDot.set(.connecting)
+                statusLabel.stringValue = n == 1 ? "1 agent in the background"
+                                                 : "\(n) agents in the background"
+            } else {
+                statusDot.set(.online); statusLabel.stringValue = "Connected"
+            }
         case .working:
             statusDot.set(.connecting)
             statusLabel.stringValue = engine.transcript.pendingPrompt != nil

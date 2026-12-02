@@ -461,12 +461,19 @@ final class ToolRow: NSView, ChatRow {
         let previous = card?.status
         // a to-do list is the point of its card: show it without a click
         if card == nil, c.name == "TodoWrite" { expanded = true }
+        if card == nil, c.agent != nil, ChatDev.expandAgents { expanded = true }
         card = c
-        name.stringValue = c.name == "TodoWrite" ? "To-do" : c.name
-        summary.stringValue = Self.todoProgress(c) ?? c.summary
-        summary.toolTip = c.summary
+        name.stringValue = c.name == "TodoWrite" ? "To-do" : (c.agent != nil ? "Agent" : c.name)
+        summary.stringValue = Self.todoProgress(c) ?? c.agent.map { Self.agentLine(c, $0) }
+            ?? c.summary
+        summary.font = c.agent != nil ? Fonts.sys(12, .regular) : Fonts.mono(11.5)
+        summary.toolTip = c.agent?.prompt ?? c.summary
 
         let look: (String?, NSColor) = {
+            if c.isBusy { return (nil, Text.muted) }
+            if c.agent?.failed == true {
+                return ("exclamationmark.circle.fill", Ink.warning)
+            }
             switch c.status {
             case .running: return (nil, Text.muted)
             case .done: return ("checkmark.circle.fill", Ink.success)
@@ -478,8 +485,8 @@ final class ToolRow: NSView, ChatRow {
         statusIcon.isHidden = look.0 == nil
         statusIcon.image = look.0.flatMap { symbol($0, size: 12) }
         statusIcon.contentTintColor = look.1
-        spinner.isHidden = c.status != .running
-        if c.status == .running { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        spinner.isHidden = !c.isBusy
+        if c.isBusy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
 
         box.stroke = c.status == .denied ? Ink.error : Ink.border
         rerun.isHidden = c.status != .denied
@@ -492,6 +499,11 @@ final class ToolRow: NSView, ChatRow {
         detail.isHidden = !expanded
         guard expanded else { onResize?(); return }
 
+        if let a = c.agent {
+            detail.set(Self.agentDetail(c, a, clip: clip))
+            onResize?()
+            return
+        }
         let out = NSMutableAttributedString()
         if let special = Self.todoList(c) ?? Self.diff(c) {
             out.append(special)
@@ -511,6 +523,85 @@ final class ToolRow: NSView, ChatRow {
         }
         detail.set(out)
         onResize?()
+    }
+
+    // MARK: subagents
+
+    private static func duration(_ ms: Int) -> String? {
+        guard ms >= 1000 else { return nil }
+        let s = ms / 1000
+        return s < 60 ? "\(s)s" : "\(s / 60)m \(s % 60)s"
+    }
+
+    /// The collapsed line: what it was asked, what it is doing now, how much so far.
+    private static func agentLine(_ c: ToolCard, _ a: AgentRun) -> String {
+        var parts: [String] = [a.title.isEmpty ? (a.type.isEmpty ? "Subagent" : a.type) : a.title]
+        if c.isBusy {
+            if a.background { parts.append("in the background") }
+            if let step = a.steps.last {
+                let what = step.summary.isEmpty ? step.name : "\(step.name) \(step.summary)"
+                parts.append(String(what.prefix(70)))
+            } else {
+                parts.append("starting")
+            }
+        } else if a.failed {
+            parts.append(c.status == .denied ? "not allowed" : "did not finish")
+        }
+        if a.toolUses > 0 { parts.append("\(a.toolUses) tool\(a.toolUses == 1 ? "" : "s")") }
+        if let d = duration(a.durationMS) { parts.append(d) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Expanded: the task, the tools it used, and what it reported back.
+    private static func agentDetail(_ c: ToolCard, _ a: AgentRun,
+                                    clip: (String) -> String) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        func heading(_ s: String) {
+            out.append(NSAttributedString(string: (out.length == 0 ? "" : "\n\n") + s + "\n",
+                attributes: [.font: Fonts.micro, .foregroundColor: Text.muted]))
+        }
+        func body(_ s: String, _ color: NSColor = Text.primary) {
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = 2
+            out.append(NSAttributedString(string: s, attributes: [
+                .font: NSFont.systemFont(ofSize: 12.5), .foregroundColor: color,
+                .paragraphStyle: style]))
+        }
+        heading(a.type.isEmpty ? "Task" : "Task for \(a.type)")
+        body(a.prompt.count > 900 ? String(a.prompt.prefix(900)) + "…" : a.prompt, Text.secondary)
+
+        if !a.steps.isEmpty {
+            heading("Steps")
+            if a.droppedSteps > 0 {
+                out.append(ChatMarkdown.mono("  … \(a.droppedSteps) earlier\n", size: 11.5,
+                                             color: Text.muted))
+            }
+            for (i, step) in a.steps.enumerated() {
+                let mark: (String, NSColor) = {
+                    switch step.status {
+                    case .running: return ("▸", Ink.accent)
+                    case .done: return ("✓", Ink.success)
+                    case .failed: return ("!", Ink.warning)
+                    case .denied: return ("×", Ink.error)
+                    }
+                }()
+                out.append(ChatMarkdown.mono("\(mark.0) ", size: 11.5, color: mark.1))
+                let line = "\(step.name) \(String(step.summary.prefix(140)))"
+                out.append(ChatMarkdown.mono(line + (i == a.steps.count - 1 ? "" : "\n"),
+                                             size: 11.5, color: Text.secondary))
+            }
+        }
+        if c.isBusy {
+            if !a.lastText.isEmpty {
+                heading("Latest")
+                body(a.lastText.count > 700 ? String(a.lastText.prefix(700)) + "…" : a.lastText)
+            }
+        } else if let report = a.report ?? (a.background ? nil : c.result), !report.isEmpty {
+            heading(a.failed ? "Ended with" : "Result")
+            // the report is Markdown, like any reply
+            if a.failed { body(clip(report), Ink.error) } else { out.append(ChatMarkdown.prose(clip(report))) }
+        }
+        return out
     }
 
     // MARK: to-do lists and edits

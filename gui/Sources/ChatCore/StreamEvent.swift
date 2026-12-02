@@ -83,8 +83,20 @@ public enum StreamEvent: Equatable {
     case unsupportedRequest(requestID: String, subtype: String)
     /// Claude Code's own marker that the turn was interrupted.
     case interrupted
-    /// Anything about a subagent's inner conversation; not shown in the chat.
+    /// The rest of a subagent's inner conversation (its streaming); not shown.
     case nested
+    /// Something a subagent said or a tool it started. `parent` is the id of
+    /// the Agent tool call that spawned it.
+    case agentBlocks(parent: String, blocks: [AssistantBlock])
+    /// Results of tools a subagent ran.
+    case agentResults(parent: String, results: [ToolResult])
+    /// A running count for a subagent, sent every so often.
+    case agentProgress(AgentProgress)
+    /// A subagent finished (or failed, or was stopped).
+    case agentFinished(toolUseID: String, status: String, summary: String,
+                       progress: AgentProgress?)
+    /// How many agents are running in the background right now.
+    case backgroundTasks(count: Int)
     case other(type: String, subtype: String?)
 
     public enum ParseError: Error { case notJSON, notAnObject, noType }
@@ -100,11 +112,37 @@ public enum StreamEvent: Equatable {
 
         // parent_tool_use_id is set on everything a subagent says and does
         if type != "result", let parent = o["parent_tool_use_id"] as? String, !parent.isEmpty {
+            switch type {
+            case "assistant":
+                if case .assistant(_, let blocks) = try parse(stripping: o), !blocks.isEmpty {
+                    return .agentBlocks(parent: parent, blocks: blocks)
+                }
+            case "user":
+                if case .toolResults(let r) = try parse(stripping: o) {
+                    return .agentResults(parent: parent, results: r)
+                }
+            default:
+                break
+            }
             return .nested
         }
 
         switch type {
         case "system":
+            switch subtype {
+            case "task_progress":
+                if let p = AgentProgress(o) { return .agentProgress(p) }
+            case "task_notification":
+                if let id = o["tool_use_id"] as? String, !id.isEmpty {
+                    return .agentFinished(toolUseID: id, status: o["status"] as? String ?? "",
+                                          summary: o["summary"] as? String ?? "",
+                                          progress: AgentProgress(o))
+                }
+            case "background_tasks_changed":
+                return .backgroundTasks(count: (o["tasks"] as? [Any])?.count ?? 0)
+            default:
+                break
+            }
             guard subtype == "init", let sid = o["session_id"] as? String else {
                 return .other(type: type, subtype: subtype)
             }
@@ -221,6 +259,14 @@ public enum StreamEvent: Equatable {
         }
     }
 
+    /// The same line as if the main agent had said it.
+    private static func parse(stripping o: [String: Any]) throws -> StreamEvent {
+        var copy = o
+        copy["parent_tool_use_id"] = nil
+        let data = try JSONSerialization.data(withJSONObject: copy)
+        return try parse(String(decoding: data, as: UTF8.self))
+    }
+
     /// A tool result's content is a string, or a list of blocks of which the
     /// text ones matter.
     private static func flatten(_ content: Any?) -> String {
@@ -235,6 +281,25 @@ public enum StreamEvent: Equatable {
             }.joined(separator: "\n")
         }
         return ""
+    }
+}
+
+/// Counters for a subagent, from `task_progress` and `task_notification`.
+public struct AgentProgress: Equatable {
+    public var toolUseID: String
+    public var toolUses: Int
+    public var tokens: Int
+    public var durationMS: Int
+    public var lastTool: String?
+
+    init?(_ o: [String: Any]) {
+        guard let id = o["tool_use_id"] as? String, !id.isEmpty else { return nil }
+        let usage = o["usage"] as? [String: Any] ?? [:]
+        toolUseID = id
+        toolUses = usage["tool_uses"] as? Int ?? 0
+        tokens = usage["total_tokens"] as? Int ?? 0
+        durationMS = usage["duration_ms"] as? Int ?? 0
+        lastTool = o["last_tool_name"] as? String
     }
 }
 

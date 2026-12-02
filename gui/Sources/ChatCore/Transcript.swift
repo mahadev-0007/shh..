@@ -10,6 +10,66 @@ public struct ToolCard: Equatable {
     public var input: JSONValue
     public var result: String?
     public var status: Status
+    /// Set when this is an Agent (Task) call: what the subagent is doing.
+    public var agent: AgentRun?
+
+    public init(id: String, name: String, summary: String, input: JSONValue,
+                result: String?, status: Status, agent: AgentRun? = nil) {
+        self.id = id; self.name = name; self.summary = summary; self.input = input
+        self.result = result; self.status = status; self.agent = agent
+    }
+
+    /// Still going as far as the user is concerned: a background agent's tool
+    /// call returns at once, long before the agent is done.
+    public var isBusy: Bool {
+        if let a = agent, a.background, !a.finished { return status != .failed && status != .denied }
+        return status == .running
+    }
+}
+
+/// One tool a subagent used.
+public struct AgentStep: Equatable {
+    public var id: String
+    public var name: String
+    public var summary: String
+    public var status: ToolCard.Status
+}
+
+/// A subagent started by the Agent (or Task) tool.
+public struct AgentRun: Equatable {
+    public var type: String
+    public var title: String
+    public var prompt: String
+    public var background: Bool
+    /// The latest tools it used; older ones are dropped past `maxSteps`.
+    public var steps: [AgentStep] = []
+    public var droppedSteps = 0
+    /// The last thing it said.
+    public var lastText = ""
+    public var toolUses = 0
+    public var tokens = 0
+    public var durationMS = 0
+    public var finished = false
+    public var failed = false
+    /// What it reported back when it ran in the background.
+    public var report: String?
+
+    public static let maxSteps = 60
+    public static let toolNames: Set<String> = ["Agent", "Task"]
+
+    mutating func take(_ p: AgentProgress) {
+        toolUses = max(toolUses, p.toolUses)
+        tokens = max(tokens, p.tokens)
+        durationMS = max(durationMS, p.durationMS)
+    }
+
+    init?(name: String, input: JSONValue) {
+        guard Self.toolNames.contains(name) else { return nil }
+        type = input["subagent_type"]?.stringValue ?? ""
+        title = input["description"]?.stringValue ?? ""
+        prompt = input["prompt"]?.stringValue ?? ""
+        background = input["run_in_background"]?.boolValue ?? false
+    }
 }
 
 /// A `!` command run from the input bar.
@@ -111,6 +171,8 @@ public struct Transcript {
     public private(set) var model: String?
     /// True between a message going out and its result coming back.
     public private(set) var turnActive = false
+    /// Agents running in the background, as Claude Code last reported.
+    public private(set) var backgroundAgents = 0
     /// Tools refused by the permission settings in the last turn.
     public private(set) var lastDeniedTools: [String] = []
 
@@ -161,10 +223,48 @@ public struct Transcript {
         return .updated(i)
     }
 
+    /// Change the subagent whose Agent call has this id, or (for an agent
+    /// started by another agent) the one that has this id among its steps.
+    private mutating func updateAgent(_ toolUseID: String,
+                                      _ body: (inout AgentRun) -> Void) -> [Change] {
+        let i = items.lastIndex { $0.id == toolUseID } ?? items.lastIndex {
+            if case .tool(let c) = $0 { return c.agent?.steps.contains { $0.id == toolUseID } == true }
+            return false
+        }
+        guard let i, case .tool(var card) = items[i], var run = card.agent else { return [] }
+        let before = run
+        body(&run)
+        guard run != before else { return [] }
+        card.agent = run
+        items[i] = .tool(card)
+        return [.updated(i)]
+    }
+
+    private mutating func finishBackgroundAgents() -> [Change] {
+        var changes: [Change] = []
+        for i in items.indices {
+            guard case .tool(var card) = items[i], let a = card.agent, a.background,
+                  !a.finished else { continue }
+            card.agent?.finished = true
+            items[i] = .tool(card)
+            changes.append(.updated(i))
+        }
+        return changes
+    }
+
+    /// A turn Claude Code started by itself, such as when a background agent
+    /// reports back.
+    public mutating func beginTurn() {
+        turnActive = true
+        interrupted = false
+    }
+
     /// The turn is over without a result line: the process died or was stopped.
     public mutating func endTurn() -> [Change] {
         turnActive = false
+        backgroundAgents = 0
         return finishStreaming() + failRunningTools(as: .failed) + expirePrompts()
+            + finishBackgroundAgents()
     }
 
     /// The request Claude Code is waiting on, if any.
@@ -255,10 +355,11 @@ public struct Transcript {
                     }
                 case .toolUse(let id, let name, let input):
                     guard !items.contains(where: { $0.id == id }) else { continue }
+                    let agent = AgentRun(name: name, input: input)
                     changes.append(append(.tool(ToolCard(
                         id: id, name: name,
-                        summary: ToolSummary.make(name: name, input: input),
-                        input: input, result: nil, status: .running))))
+                        summary: agent?.title ?? ToolSummary.make(name: name, input: input),
+                        input: input, result: nil, status: .running, agent: agent))))
                 case .thinking:
                     break
                 }
@@ -293,6 +394,9 @@ public struct Transcript {
                       case .tool(var card) = items[i] else { continue }
                 card.result = r.text
                 card.status = r.isError ? .failed : .done
+                // a foreground agent is done when its tool call returns
+                if card.agent?.background == false { card.agent?.finished = true }
+                if r.isError { card.agent?.finished = true; card.agent?.failed = true }
                 items[i] = .tool(card)
                 changes.append(.updated(i))
             }
@@ -324,6 +428,57 @@ public struct Transcript {
         case .interrupted:
             interrupted = true
             return []
+
+        case .agentBlocks(let parent, let blocks):
+            return updateAgent(parent) { run in
+                for block in blocks {
+                    switch block {
+                    case .text(let t):
+                        let said = t.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !said.isEmpty { run.lastText = said }
+                    case .toolUse(let id, let name, let input):
+                        guard !run.steps.contains(where: { $0.id == id }) else { continue }
+                        run.steps.append(AgentStep(
+                            id: id, name: name,
+                            summary: ToolSummary.make(name: name, input: input),
+                            status: .running))
+                        if run.steps.count > AgentRun.maxSteps {
+                            run.steps.removeFirst()
+                            run.droppedSteps += 1
+                        }
+                        run.toolUses = max(run.toolUses, run.steps.count + run.droppedSteps)
+                    case .thinking:
+                        break
+                    }
+                }
+            }
+
+        case .agentResults(let parent, let results):
+            return updateAgent(parent) { run in
+                for r in results {
+                    guard let i = run.steps.lastIndex(where: { $0.id == r.toolUseID }) else { continue }
+                    run.steps[i].status = r.isError ? .failed : .done
+                }
+            }
+
+        case .agentProgress(let p):
+            return updateAgent(p.toolUseID) { $0.take(p) }
+
+        case .agentFinished(let id, let status, let summary, let progress):
+            return updateAgent(id) { run in
+                if let progress { run.take(progress) }
+                run.finished = true
+                run.failed = status != "completed"
+                if !summary.isEmpty { run.report = summary }
+                for i in run.steps.indices where run.steps[i].status == .running {
+                    run.steps[i].status = run.failed ? .failed : .done
+                }
+            }
+
+        case .backgroundTasks(let count):
+            backgroundAgents = count
+            // none left: any background agent still shown as going has ended
+            return count == 0 ? finishBackgroundAgents() : []
 
         case .thinkingStart, .toolBlockStart, .controlResponse, .nested, .other:
             return []

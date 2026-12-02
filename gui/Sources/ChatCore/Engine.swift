@@ -206,6 +206,8 @@ public final class ChatEngine {
     public var onTurnEnd: ((Bool) -> Void)?
     /// The same moment, for the chat's owner (onTurnEnd is free for callers).
     public var onTurnDone: ((Bool) -> Void)?
+    /// The number of agents running in the background changed.
+    public var onBackground: ((Int) -> Void)?
     /// Called for each line read from the transport, after it is applied.
     public var onLineConsumed: (() -> Void)?
 
@@ -392,8 +394,18 @@ public final class ChatEngine {
         }
         note(.received, line)
 
+        // Claude Code can start a turn by itself, when a background agent
+        // reports back; it is a turn like any other
+        if case .messageStart = event, state == .ready || state == .idle {
+            turn += 1
+            interruptSent = false
+            transcript.beginTurn()
+            state = .working
+        }
         let before = transcript.sessionID
+        let background = transcript.backgroundAgents
         let changes = transcript.apply(event)
+        if transcript.backgroundAgents != background { onBackground?(transcript.backgroundAgents) }
         if let sid = transcript.sessionID, sid != before || sid != knownSessionID {
             knownSessionID = sid
             onSessionID?(sid)
