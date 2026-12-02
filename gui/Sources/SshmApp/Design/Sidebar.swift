@@ -1,7 +1,7 @@
 import AppKit
 
 enum RailSection: String, CaseIterable {
-    case dashboard, projects, servers, sessions, files, settings
+    case dashboard, projects, servers, sessions, chat, files, settings
 
     var title: String {
         switch self {
@@ -9,6 +9,7 @@ enum RailSection: String, CaseIterable {
         case .projects:  return "Projects"
         case .servers:   return "Servers"
         case .sessions:  return "Sessions"
+        case .chat:      return "Chat"
         case .files:     return "Files"
         case .settings:  return "Settings"
         }
@@ -19,6 +20,7 @@ enum RailSection: String, CaseIterable {
         case .projects:  return "folder"
         case .servers:   return "externaldrive.connected.to.line.below"
         case .sessions:  return "terminal"
+        case .chat:      return "bubble.left.and.bubble.right"
         case .files:     return "folder.badge.gearshape"
         case .settings:  return "gearshape"
         }
@@ -29,12 +31,13 @@ enum RailSection: String, CaseIterable {
         case .projects:  return "▤"
         case .servers:   return "▥"
         case .sessions:  return ">_"
+        case .chat:      return "◌"
         case .files:     return "▧"
         case .settings:  return "⚙"
         }
     }
     /// Everything above the divider.
-    static var primary: [RailSection] { [.dashboard, .projects, .servers, .sessions, .files] }
+    static var primary: [RailSection] { [.dashboard, .projects, .servers, .sessions, .chat, .files] }
 }
 
 /// The left column: brand, navigation, then settings and the account row pinned
@@ -44,8 +47,25 @@ final class Sidebar: ThemedView {
 
     var onSelect: ((RailSection) -> Void)?
     var selected: RailSection = .dashboard {
-        didSet { rows.forEach { $0.isActive = $0.section == selected } }
+        didSet {
+            rows.forEach { $0.isActive = $0.section == selected }
+            showsChats = selected == .chat
+        }
     }
+
+    /// In the Chat section the menu gives way to the list of chats, as in a
+    /// chat app; "Menu" at its top brings the menu back.
+    private var showsChats = false {
+        didSet {
+            guard showsChats != oldValue else { return }
+            Motion.navigate(middle, showsChats ? .push : .pop)
+            nav.isHidden = showsChats
+            chats.isHidden = !showsChats
+        }
+    }
+    private let middle = NSView()
+    private let nav = NSStackView()
+    private let chats = ChatListPanel()
 
     private var rows: [NavRow] = []
     private let divider = ThemedDivider()
@@ -80,7 +100,7 @@ final class Sidebar: ThemedView {
         let primary = rows.filter { RailSection.primary.contains($0.section) }
         let settingsRow = rows.first { $0.section == .settings }!
 
-        let nav = NSStackView(views: primary)
+        primary.forEach(nav.addArrangedSubview)
         nav.orientation = .vertical
         nav.alignment = .leading
         nav.spacing = 2
@@ -102,7 +122,15 @@ final class Sidebar: ThemedView {
         account.alignment = .centerY
         account.spacing = Space.sm
 
-        for v in [brand, nav, divider, settingsRow, account] {
+        chats.isHidden = true
+        chats.onBack = { [weak self] in self?.showsChats = false }
+        middle.wantsLayer = true
+        middle.layer?.masksToBounds = true
+        for v in [nav, chats] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            middle.addSubview(v)
+        }
+        for v in [brand, middle, divider, settingsRow, account] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -114,9 +142,17 @@ final class Sidebar: ThemedView {
             brand.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.lg),
             brand.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Space.md),
 
-            nav.topAnchor.constraint(equalTo: brand.bottomAnchor, constant: Space.xl),
-            nav.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.md),
-            nav.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Space.md),
+            middle.topAnchor.constraint(equalTo: brand.bottomAnchor, constant: Space.xl),
+            middle.leadingAnchor.constraint(equalTo: leadingAnchor),
+            middle.trailingAnchor.constraint(equalTo: trailingAnchor),
+            middle.bottomAnchor.constraint(equalTo: divider.topAnchor, constant: -Space.md),
+            nav.topAnchor.constraint(equalTo: middle.topAnchor),
+            nav.leadingAnchor.constraint(equalTo: middle.leadingAnchor, constant: Space.md),
+            nav.trailingAnchor.constraint(equalTo: middle.trailingAnchor, constant: -Space.md),
+            chats.topAnchor.constraint(equalTo: middle.topAnchor),
+            chats.leadingAnchor.constraint(equalTo: middle.leadingAnchor, constant: Space.md),
+            chats.trailingAnchor.constraint(equalTo: middle.trailingAnchor, constant: -Space.md),
+            chats.bottomAnchor.constraint(equalTo: middle.bottomAnchor),
 
             account.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.lg),
             account.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Space.md),

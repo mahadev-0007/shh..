@@ -1,0 +1,405 @@
+import XCTest
+@testable import ChatCore
+
+final class ChatCoreTests: XCTestCase {
+
+    // MARK: - line buffer
+
+    func testLineBufferSplitsAcrossChunks() {
+        var b = LineBuffer()
+        XCTAssertEqual(b.append(Data("{\"a\":".utf8)), [])
+        XCTAssertEqual(b.append(Data("1}\n{\"b\":2}\n{\"c\"".utf8)), ["{\"a\":1}", "{\"b\":2}"])
+        XCTAssertEqual(b.append(Data(":3}\r\n".utf8)), ["{\"c\":3}"])
+        XCTAssertNil(b.flush())
+    }
+
+    func testLineBufferKeepsSplitCharacterWhole() {
+        // "é" is two bytes; the chunk boundary falls between them
+        let bytes = Array("café\n".utf8)
+        var b = LineBuffer()
+        XCTAssertEqual(b.append(Data(bytes[0..<4])), [])
+        XCTAssertEqual(b.append(Data(bytes[4...])), ["café"])
+    }
+
+    func testLineBufferFlushesUnterminatedTail() {
+        var b = LineBuffer()
+        _ = b.append(Data("tail".utf8))
+        XCTAssertEqual(b.flush(), "tail")
+    }
+
+    // MARK: - parsing
+
+    func testMalformedLinesThrowInsteadOfCrashing() {
+        for bad in ["", "not json", "[1,2]", "{\"no\":\"type\"}", "{\"type\":"] {
+            XCTAssertThrowsError(try StreamEvent.parse(bad), bad)
+        }
+    }
+
+    func testUnknownTypesAreOther() throws {
+        XCTAssertEqual(try StreamEvent.parse(#"{"type":"rate_limit_event","x":1}"#),
+                       .other(type: "rate_limit_event", subtype: nil))
+        XCTAssertEqual(try StreamEvent.parse(#"{"type":"system","subtype":"hook_started"}"#),
+                       .other(type: "system", subtype: "hook_started"))
+        XCTAssertEqual(try StreamEvent.parse(#"{"type":"brand_new_thing"}"#),
+                       .other(type: "brand_new_thing", subtype: nil))
+    }
+
+    func testToolUseAndResult() throws {
+        var t = Transcript()
+        t.addUser("run the tests")
+        _ = t.apply(try StreamEvent.parse(#"""
+        {"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"npm test","description":"Run tests"}}]}}
+        """#))
+        guard case .tool(let card) = t.items[1] else { return XCTFail("no tool card") }
+        XCTAssertEqual(card.name, "Bash")
+        XCTAssertEqual(card.summary, "npm test")
+        XCTAssertEqual(card.status, .running)
+
+        _ = t.apply(try StreamEvent.parse(#"""
+        {"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":[{"type":"text","text":"3 passed"}]}]}}
+        """#))
+        guard case .tool(let done) = t.items[1] else { return XCTFail() }
+        XCTAssertEqual(done.result, "3 passed")
+        XCTAssertEqual(done.status, .done)
+    }
+
+    func testDeniedToolIsMarked() throws {
+        var t = Transcript()
+        t.addUser("delete it")
+        _ = t.apply(try StreamEvent.parse(#"""
+        {"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"tu9","name":"Bash","input":{"command":"rm -rf x"}}]}}
+        """#))
+        _ = t.apply(try StreamEvent.parse(#"""
+        {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu9","is_error":true,"content":"Claude requested permissions to use Bash, but you haven't granted it yet."}]}}
+        """#))
+        _ = t.apply(try StreamEvent.parse(#"""
+        {"type":"result","subtype":"success","is_error":false,"result":"I couldn't.","session_id":"s","permission_denials":[{"tool_name":"Bash","tool_use_id":"tu9","tool_input":{}}]}
+        """#))
+        guard case .tool(let card) = t.items[1] else { return XCTFail() }
+        XCTAssertEqual(card.status, .denied)
+        XCTAssertEqual(t.lastDeniedTools, ["Bash"])
+        XCTAssertFalse(t.turnActive)
+    }
+
+    func testSubagentEventsStayOutOfTheList() throws {
+        var t = Transcript()
+        let changes = t.apply(try StreamEvent.parse(#"""
+        {"type":"assistant","parent_tool_use_id":"tu1","message":{"id":"m2","content":[{"type":"text","text":"inner"}]}}
+        """#))
+        XCTAssertTrue(changes.isEmpty)
+        XCTAssertTrue(t.items.isEmpty)
+    }
+
+    func testErrorResultShowsANotice() throws {
+        var t = Transcript()
+        t.addUser("go")
+        _ = t.apply(try StreamEvent.parse(
+            #"{"type":"result","subtype":"error_max_turns","is_error":true,"session_id":"s"}"#))
+        guard case .notice(_, let text, true) = t.items.last else { return XCTFail() }
+        XCTAssertTrue(text.contains("turn limit"))
+    }
+
+    // MARK: - a real capture
+
+    private func fixtureLines() throws -> [String] {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "two-turns",
+                                                  withExtension: "jsonl",
+                                                  subdirectory: "Fixtures"))
+        return try String(contentsOf: url).split(separator: "\n").map(String.init)
+    }
+
+    /// Two turns on one process, captured from Claude Code 2.1.334.
+    func testRealCaptureBuildsTwoBubbles() throws {
+        let lines = try fixtureLines()
+        var t = Transcript()
+        var sawStreaming = false
+        t.addUser("count")
+        for (n, line) in lines.enumerated() {
+            let event = try StreamEvent.parse(line)
+            _ = t.apply(event)
+            if case .assistant(_, let text, true)? = t.items.last, !text.isEmpty {
+                sawStreaming = true
+            }
+            // the second message goes out after the first result
+            if case .result = event, n < lines.count - 1 { t.addUser("say ok") }
+        }
+        XCTAssertTrue(sawStreaming, "text should arrive as deltas before the full block")
+        XCTAssertEqual(t.sessionID, "e09b1d79-4014-47af-93a7-5a6556092a81")
+        XCTAssertFalse(t.turnActive)
+
+        let texts: [String] = t.items.compactMap {
+            if case .assistant(_, let text, let streaming) = $0 {
+                XCTAssertFalse(streaming)
+                return text
+            }
+            return nil
+        }
+        XCTAssertEqual(texts.count, 2, "one bubble per turn, not one per event")
+        XCTAssertTrue(texts[0].hasPrefix("1\n2\n3\n"))
+        XCTAssertTrue(texts[0].hasSuffix("400"))
+        XCTAssertEqual(texts[1], "ok")
+    }
+
+    /// Feeding the capture in arbitrary chunks gives the same lines.
+    func testRealCaptureSurvivesAnyChunking() throws {
+        let lines = try fixtureLines()
+        let data = Data((lines.joined(separator: "\n") + "\n").utf8)
+        var b = LineBuffer()
+        var got: [String] = []
+        var i = 0, size = 1
+        while i < data.count {
+            let end = min(data.count, i + size)
+            got += b.append(data.subdata(in: i..<end))
+            i = end
+            size = size % 977 + 13
+        }
+        XCTAssertEqual(got, lines)
+    }
+
+    // MARK: - commands
+
+    func testCommandQuotesTheFolder() {
+        let s = ClaudeCommand.script(ClaudeLaunch(projectDir: "/srv/it's here/app"))
+        XCTAssertTrue(s.contains(#"cd -- '/srv/it'\''s here/app'"#))
+        let home = ClaudeCommand.script(ClaudeLaunch(projectDir: "~/my app"))
+        XCTAssertTrue(home.contains(#"cd -- "$HOME"/'my app'"#))
+    }
+
+    func testCommandFlags() {
+        let fresh = ClaudeCommand.claudeArgs(ClaudeLaunch(projectDir: "/x"))
+        XCTAssertTrue(fresh.hasPrefix("claude -p --input-format stream-json "
+            + "--output-format stream-json --verbose --include-partial-messages "
+            + "--permission-prompt-tool stdio --permission-mode acceptEdits --allowedTools "))
+        XCTAssertFalse(fresh.contains("--resume"))
+
+        let resumed = ClaudeCommand.claudeArgs(
+            ClaudeLaunch(projectDir: "/x", resume: "abc-123", preset: .readOnly))
+        XCTAssertTrue(resumed.contains("--resume 'abc-123'"))
+        XCTAssertTrue(resumed.hasSuffix("--allowedTools 'Read' 'Grep' 'Glob'"))
+        XCTAssertFalse(resumed.contains("--permission-mode"))
+
+        let full = ClaudeCommand.claudeArgs(ClaudeLaunch(projectDir: "/x", preset: .fullTrust))
+        XCTAssertTrue(full.hasSuffix("--permission-mode bypassPermissions"))
+    }
+
+    func testUserLineIsOneLineAndRoundTrips() {
+        let text = "first line\nsecond \"quoted\" line\twith tab"
+        let line = ClaudeCommand.userLine(text)
+        XCTAssertFalse(line.contains("\n"))
+        XCTAssertEqual(ClaudeCommand.text(ofUserLine: line), text)
+    }
+
+    func testLoginWrapSurvivesAShell() throws {
+        // the wrapped command must come out of two shells intact
+        let script = "printf '%s' \"it's $HOME-ish\""
+        let p = Process()
+        let pipe = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", ClaudeCommand.loginWrap(script)]
+        p.standardOutput = pipe
+        try p.run()
+        p.waitUntilExit()
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        XCTAssertEqual(out, "it's \(NSHomeDirectory())-ish")
+    }
+
+    // MARK: - store and log
+
+    func testStoreAndLogReplay() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chatcore-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = ChatStore(directory: dir)
+        var record = ChatRecord(server: "box", projectDir: "/srv/app")
+        record.title = chatTitle(from: "  add a login page\nplease")
+        store.save(record)
+        store.update(id: record.id) { $0.sessionID = "sess-1" }
+        store.updateWorkspace(server: "box", projectDir: "/srv/app") {
+            $0.preset = .readOnly
+            $0.shellHistory.append("git status")
+        }
+
+        let reopened = ChatStore(directory: dir)
+        XCTAssertEqual(reopened.chats.first?.title, "add a login page")
+        XCTAssertEqual(reopened.chat(server: "box", sessionID: "sess-1")?.id, record.id)
+        XCTAssertEqual(reopened.workspace(server: "box", projectDir: "/srv/app").preset, .readOnly)
+
+        let log = ChatLog(url: store.logURL(chatID: record.id))
+        log.append(.sent, ClaudeCommand.userLine("count"))
+        for line in try fixtureLines() { log.append(.received, line) }
+        log.append(.received, "this line is garbage")
+        log.append(.shell, ShellCardCodec.encode(ShellCard(
+            id: "sh-1", command: "git status", output: "clean\n", exitCode: 0,
+            startedAt: Date(), duration: 0.2, stopped: false)))
+
+        let t = ChatLog(url: store.logURL(chatID: record.id)).replay()
+        XCTAssertEqual(t.sessionID, "e09b1d79-4014-47af-93a7-5a6556092a81")
+        guard case .user(_, "count") = t.items.first else { return XCTFail() }
+        guard case .shell(let card) = t.items.last else { return XCTFail() }
+        XCTAssertEqual(card.exitCode, 0)
+        XCTAssertEqual(t.items.filter { if case .assistant = $0 { return true }; return false }.count, 2)
+    }
+
+    // MARK: - engine
+
+    /// A transport that plays back canned lines, to test the engine's rules.
+    private final class FakeTransport: ChatTransport {
+        var onLine: ((String) -> Void)?
+        var onStderr: ((String) -> Void)?
+        var onClosed: ((Int32) -> Void)?
+        var isOpen = false
+        var opens: [String?] = []
+        var sent: [String] = []
+        func open(resume: String?) { isOpen = true; opens.append(resume) }
+        func send(_ line: String) { sent.append(line) }
+        func close(endRemote: Bool) { isOpen = false }
+    }
+
+    func testEngineReusesTheProcessAndResumesAfterADrop() {
+        let fake = FakeTransport()
+        let engine = ChatEngine(transport: fake)
+        var states: [ChatEngine.State] = []
+        var saved: [String] = []
+        engine.onState = { states.append($0) }
+        engine.onSessionID = { saved.append($0) }
+
+        engine.send("one")
+        XCTAssertEqual(fake.opens.count, 1)
+        XCTAssertNil(fake.opens[0])
+        fake.onLine?(#"{"type":"system","subtype":"init","session_id":"S1"}"#)
+        fake.onLine?("garbage that is not json")
+        fake.onLine?(#"{"type":"result","subtype":"success","is_error":false,"session_id":"S1"}"#)
+        XCTAssertEqual(engine.state, .ready)
+        XCTAssertEqual(saved, ["S1"])
+
+        engine.send("two")
+        XCTAssertEqual(fake.opens.count, 1, "the second message must not restart Claude")
+        XCTAssertEqual(fake.sent.count, 2)
+
+        // the link drops mid-turn
+        fake.isOpen = false
+        fake.onStderr?("Connection to box closed by remote host.")
+        fake.onClosed?(255)
+        guard case .disconnected(let why) = engine.state else { return XCTFail() }
+        XCTAssertTrue(why.contains("Disconnected"))
+
+        engine.reconnect()
+        XCTAssertEqual(fake.opens.last ?? nil, "S1", "reconnect must resume the session")
+        XCTAssertEqual(engine.state, .ready)
+    }
+
+    func testEngineStopFallsBackToClosingTheChannel() {
+        let fake = FakeTransport()
+        let engine = ChatEngine(transport: fake, resume: "S7")
+        engine.interruptGrace = 0.05
+        engine.send("long task")
+        XCTAssertEqual(fake.opens.first ?? nil, "S7")
+        engine.stop()
+        XCTAssertTrue(fake.sent.last?.contains("\"subtype\":\"interrupt\"") ?? false)
+
+        let done = expectation(description: "fallback")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { done.fulfill() }
+        wait(for: [done], timeout: 2)
+        XCTAssertEqual(engine.state, .idle)
+        XCTAssertFalse(fake.isOpen)
+
+        engine.send("next")
+        XCTAssertEqual(fake.opens.last ?? nil, "S7")
+    }
+
+    /// A message sent while the "is it still running?" probe is under way must
+    /// start Claude Code; it used to wait forever behind the probe.
+    func testSendDuringAttachProbeStillStarts() {
+        var commands: [String] = []
+        var pending: [(Result<String, Error>) -> Void] = []
+        let transport = DurableTransport(
+            chatID: "ABC", linesRead: 0,
+            launch: { ClaudeLaunch(projectDir: "/tmp") },
+            makeChannel: { ProcessChannel(executable: "/bin/sh", arguments: ["-c", $0]) },
+            utility: { command, _, done in commands.append(command); pending.append(done) })
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("probe-\(UUID().uuidString).log")
+        let engine = ChatEngine(transport: transport, log: ChatLog(url: url), resume: nil,
+                                transcript: Transcript())
+        engine.resumeIfRunning()
+        engine.send("hello")
+        XCTAssertEqual(commands.count, 2)
+        XCTAssertFalse(commands[0].contains("new-session"))
+        XCTAssertTrue(commands[1].contains("new-session"))
+        // the probe answering late changes nothing
+        pending[0](.success("lines=0\nstate=none\n"))
+        XCTAssertEqual(engine.state, .working)
+        XCTAssertEqual(commands.count, 2)
+        transport.close(endRemote: false)
+    }
+
+    // MARK: - permission requests and questions
+
+    private let askBash = #"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch a"},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch a"}],"behavior":"allow","destination":"localSettings"}],"tool_use_id":"t1"}}"#
+
+    func testPermissionRequestBecomesAPendingPrompt() throws {
+        var t = Transcript()
+        _ = t.apply(try StreamEvent.parse(askBash))
+        let card = try XCTUnwrap(t.pendingPrompt)
+        XCTAssertEqual(card.toolName, "Bash")
+        XCTAssertEqual(card.summary, "touch a")
+        XCTAssertNotNil(card.rule)
+        XCTAssertFalse(card.isQuestion)
+        // a turn that ends leaves nothing waiting
+        _ = t.endTurn()
+        XCTAssertNil(t.pendingPrompt)
+    }
+
+    func testAllowAlwaysKeepsTheRuleForTheSessionOnly() throws {
+        guard case .promptRequest(let r) = try StreamEvent.parse(askBash) else { return XCTFail() }
+        let line = ClaudeCommand.promptResponse(requestID: "r1", allow: true, input: r.input,
+                                                rule: r.rule)
+        let o = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        let outer = try XCTUnwrap(o["response"] as? [String: Any])
+        XCTAssertEqual(outer["request_id"] as? String, "r1")
+        let inner = try XCTUnwrap(outer["response"] as? [String: Any])
+        XCTAssertEqual(inner["behavior"] as? String, "allow")
+        XCTAssertEqual((inner["updatedInput"] as? [String: Any])?["command"] as? String, "touch a")
+        let rules = try XCTUnwrap(inner["updatedPermissions"] as? [[String: Any]])
+        XCTAssertEqual(rules.first?["destination"] as? String, "session")
+        XCTAssertEqual(ClaudeCommand.promptAnswer(ofLine: line)?.status, .allowed)
+
+        let deny = ClaudeCommand.promptResponse(requestID: "r1", allow: false, input: r.input)
+        XCTAssertEqual(ClaudeCommand.promptAnswer(ofLine: deny)?.status, .denied)
+    }
+
+    func testQuestionsAreParsedAndAnswered() throws {
+        let ask = #"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red","description":"r"},{"label":"Blue","description":"b"}],"multiSelect":false}]},"tool_use_id":"t2"}}"#
+        var t = Transcript()
+        _ = t.apply(try StreamEvent.parse(ask))
+        let card = try XCTUnwrap(t.pendingPrompt)
+        XCTAssertTrue(card.isQuestion)
+        XCTAssertEqual(card.questions.first?.options.map(\.label), ["Red", "Blue"])
+        let line = ClaudeCommand.promptResponse(requestID: "q1", allow: true, input: card.input,
+                                                answers: [("Which colour?", "Blue")])
+        let answer = try XCTUnwrap(ClaudeCommand.promptAnswer(ofLine: line))
+        XCTAssertEqual(answer.status, .answered)
+        XCTAssertEqual(answer.answer, "Blue")
+        XCTAssertNotNil(t.resolvePrompt(id: "q1", status: answer.status, answer: answer.answer))
+        XCTAssertNil(t.pendingPrompt)
+    }
+
+    func testUnknownRequestsStillGetAReply() throws {
+        let line = #"{"type":"control_request","request_id":"x9","request":{"subtype":"elicitation"}}"#
+        guard case .unsupportedRequest(let id, let subtype) = try StreamEvent.parse(line)
+        else { return XCTFail() }
+        XCTAssertEqual(id, "x9")
+        XCTAssertEqual(subtype, "elicitation")
+        XCTAssertTrue(ClaudeCommand.unsupportedResponse(requestID: id).contains(#""subtype":"error""#))
+    }
+
+    func testPlanAndAskPresets() {
+        XCTAssertTrue(ClaudeCommand.claudeArgs(ClaudeLaunch(projectDir: "/x", preset: .plan))
+            .contains("--permission-mode plan"))
+        let ask = ClaudeCommand.claudeArgs(ClaudeLaunch(projectDir: "/x", preset: .ask))
+        XCTAssertFalse(ask.contains("--permission-mode"))
+        XCTAssertFalse(ask.contains("--allowedTools"))
+        XCTAssertTrue(ask.contains("--permission-prompt-tool stdio"))
+    }
+}

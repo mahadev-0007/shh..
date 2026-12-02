@@ -1,0 +1,642 @@
+import AppKit
+import ChatCore
+
+/// The input field: Return sends, Shift-Return makes a new line, and the up
+/// arrow walks back through `!` commands.
+final class ChatInputTextView: NSTextView {
+    var onSubmit: (() -> Void)?
+    var onHistory: ((Int) -> Bool)?
+    var onEscape: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.shift, .option, .control, .command])
+        let plain = mods.isEmpty && !hasMarkedText()
+        switch event.keyCode {
+        case 36 where plain, 76 where plain:
+            onSubmit?()
+        case 126 where plain:
+            if onHistory?(-1) != true { super.keyDown(with: event) }
+        case 125 where plain:
+            if onHistory?(+1) != true { super.keyDown(with: event) }
+        case 53 where plain:
+            onEscape?()
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    // typed and pasted text is always plain
+    override func paste(_ sender: Any?) { pasteAsPlainText(sender) }
+}
+
+/// The whole chat screen for one chat.
+final class ChatView: ThemedView {
+    private unowned let controller: ChatController
+    private var engine: ChatEngine { controller.engine }
+
+    var onTerminal: (() -> Void)?
+
+    // header
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let subtitleLabel = NSTextField(labelWithString: "")
+    private let statusDot = StatusDot(.idle)
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let reconnect = ChipButton("Reconnect", symbol: "arrow.clockwise", tone: Ink.error)
+    private let headerRule = ThemedDivider()
+
+    // messages
+    private let column = NSStackView()
+    private let doc = FlippedView()
+    private var scroll: NSScrollView!
+    private var rows: [ChatRow] = []
+    private var pinned = true
+    private let empty = NSTextField(labelWithString: "")
+    /// Shown under the last message while Claude is working but not writing.
+    private let thinking = TypingDots()
+    private var built = false
+
+    // input
+    private let composer = ChatComposer(placeholder: "Reply, or !command")
+    private let hint = NSTextField(labelWithString: "")
+    /// "2 messages queued", above the box while Claude is busy.
+    private let queueStrip = NSStackView()
+    private let queueLabel = NSTextField(labelWithString: "")
+
+    // debug
+    private let debugPane = ChatBox(radius: 10)
+    private let debugText = NSTextView()
+    private var debugHeight: NSLayoutConstraint!
+    private var debugLines: [(String, NSColor)] = []
+    private var debugVisible = false
+
+    init(controller: ChatController) {
+        self.controller = controller
+        super.init(frame: .zero)
+        build()
+        wire()
+        rebuildRows()
+        refreshHeader()
+        stateChanged()
+        built = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // layer animations stop when a view leaves its window; start them again
+        if window != nil, built { Motion.pulse(statusDot, engine.state == .working) }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func applyTheme() { layer?.backgroundColor = Ink.bg.cg(self) }
+
+    // MARK: - layout
+
+    private func build() {
+        // header
+        titleLabel.font = Fonts.title
+        titleLabel.textColor = Text.primary
+        titleLabel.truncates(.byTruncatingTail)
+        subtitleLabel.font = Fonts.mono(11)
+        subtitleLabel.textColor = Text.muted
+        subtitleLabel.truncates(.byTruncatingMiddle)
+        let titles = NSStackView(views: [titleLabel, subtitleLabel])
+        titles.orientation = .vertical
+        titles.alignment = .leading
+        titles.spacing = 1
+
+        statusLabel.font = Fonts.caption
+        statusLabel.textColor = Text.secondary
+        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
+        statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        reconnect.onClick = { [weak self] in self?.controller.reconnect() }
+
+        let terminal = SoftButton("Terminal", symbol: "terminal", style: .secondary)
+        terminal.onClick = { [weak self] in self?.onTerminal?() }
+        terminal.toolTip = "Open a terminal on this server, in this folder"
+        let debug = SoftButton("Debug", symbol: "ladybug", style: .quiet)
+        debug.onClick = { [weak self] in self?.toggleDebug() }
+        debug.toolTip = "Show every raw line exchanged with Claude Code"
+
+        let status = NSStackView(views: [statusDot, statusLabel])
+        status.spacing = 6
+        let header = NSStackView(views: [titles, status, reconnect, terminal, debug])
+        header.spacing = Space.md
+        header.alignment = .centerY
+        header.setCustomSpacing(Space.lg, after: titles)
+        header.translatesAutoresizingMaskIntoConstraints = false
+        // the titles take all the spare width, so the controls sit at the right
+        header.distribution = .fill
+        for v in [titleLabel, subtitleLabel] as [NSView] {
+            v.setContentHuggingPriority(.init(1), for: .horizontal)
+            v.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        }
+        for v in [status, reconnect, terminal, debug] as [NSView] {
+            v.setContentHuggingPriority(.required, for: .horizontal)
+            v.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        titles.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        titles.setContentHuggingPriority(.init(1), for: .horizontal)
+
+        // messages
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 14
+        column.translatesAutoresizingMaskIntoConstraints = false
+        column.addArrangedSubview(thinking)
+        thinking.isHidden = true
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(column)
+        scroll = makeScrollView(doc)
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        // Only the user's own scrolling decides whether the list follows new
+        // messages. Bounds changes also happen while content is laid out, and
+        // reading those as "scrolled away" unpins the list for good.
+        for name in [NSScrollView.didLiveScrollNotification,
+                     NSScrollView.didEndLiveScrollNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
+                                                   name: name, object: scroll)
+        }
+        // text settles its height a layout pass late; follow the list as it grows
+        doc.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(docResized), name: NSView.frameDidChangeNotification,
+            object: doc)
+
+        empty.stringValue = "Ask anything about this project.\n"
+            + "Start a line with ! to run a shell command in the project folder."
+        empty.font = Fonts.body
+        empty.textColor = Text.muted
+        empty.alignment = .center
+        empty.wraps(lines: 3)
+        empty.translatesAutoresizingMaskIntoConstraints = false
+
+        // debug pane
+        debugText.isEditable = false
+        debugText.drawsBackground = false
+        debugText.font = Fonts.mono(10.5)
+        debugText.textContainerInset = NSSize(width: 8, height: 8)
+        debugText.isVerticallyResizable = true
+        debugText.autoresizingMask = [.width]
+        debugText.textContainer?.widthTracksTextView = true
+        let debugScroll = makeScrollView(debugText)
+        debugScroll.translatesAutoresizingMaskIntoConstraints = false
+        let reveal = ChipButton("Show log file", symbol: "doc.text.magnifyingglass")
+        reveal.translatesAutoresizingMaskIntoConstraints = false
+        reveal.onClick = { [weak self] in
+            guard let self else { return }
+            NSWorkspace.shared.activateFileViewerSelecting([self.controller.logURL])
+        }
+        debugPane.fill = Ink.surface
+        debugPane.addSubview(debugScroll)
+        debugPane.addSubview(reveal)
+        debugPane.isHidden = true
+        debugHeight = debugPane.heightAnchor.constraint(equalToConstant: 0)
+
+        // input: the server and folder are fixed once a chat exists; the
+        // permissions can still change
+        composer.onSubmit = { [weak self] in self?.submit($0) ?? false }
+        composer.onStop = { [weak self] in self?.controller.stop() }
+        composer.shellHistory = { [weak self] in self?.controller.shellHistory ?? [] }
+        composer.serverChip.isLocked = true
+        composer.folderChip.isLocked = true
+        composer.serverChip.toolTip = "A chat stays on the server it started on. "
+            + "Start a new chat to use another."
+        composer.presetChip.toolTip = "What Claude may do without asking"
+        composer.presetChip.makeMenu = { [weak self] in self?.presetMenu() }
+        composer.modelChip.makeMenu = { [weak self] in
+            guard let self else { return nil }
+            let menu = NSMenu()
+            for m in ChatModel.choices {
+                let item = ClosureMenuItem(m.label, checked: m.id == self.controller.model) {
+                    [weak self] in self?.controller.setModel(m.id)
+                }
+                item.toolTip = m.detail
+                menu.addItem(item)
+            }
+            return menu
+        }
+        queueLabel.font = Fonts.caption
+        queueLabel.textColor = Text.secondary
+        queueLabel.truncates(.byTruncatingTail)
+        queueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let unqueue = ChipButton("Cancel", symbol: "xmark")
+        unqueue.onClick = { [weak self] in self?.controller.clearQueue() }
+        queueStrip.setViews([queueLabel, unqueue], in: .leading)
+        queueStrip.spacing = Space.sm
+        queueStrip.isHidden = true
+
+        hint.stringValue = "Return sends · Shift-Return adds a line · !command runs in "
+            + "a fresh shell in the project folder"
+        hint.alignment = .center
+        hint.font = Fonts.micro
+        hint.textColor = Text.muted
+        hint.truncates(.byTruncatingTail)
+        hint.translatesAutoresizingMaskIntoConstraints = false
+
+        for v in [header, headerRule, scroll!, empty, debugPane, queueStrip, composer, hint] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+
+        // Both are plain constants, set in layout(). A "no wider than" rule tied
+        // to this view's width would bound the whole view's fitting size, and
+        // the split view then shrinks the content area to it, leaving a black
+        // band beside the page in a wide or full-screen window.
+        columnWidth = column.widthAnchor.constraint(equalToConstant: 600)
+        wellWidth = composer.widthAnchor.constraint(equalToConstant: 600)
+        // likewise, the header must never pull the page in around its content
+        header.setHuggingPriority(.init(1), for: .horizontal)
+        header.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: topAnchor, constant: Space.md),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.page),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Space.lg),
+            header.heightAnchor.constraint(equalToConstant: 38),
+            headerRule.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Space.md),
+            headerRule.leadingAnchor.constraint(equalTo: leadingAnchor),
+            headerRule.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            scroll.topAnchor.constraint(equalTo: headerRule.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: debugPane.topAnchor, constant: -Space.sm),
+
+            doc.widthAnchor.constraint(equalTo: scroll.widthAnchor),
+            column.topAnchor.constraint(equalTo: doc.topAnchor, constant: Space.xl),
+            column.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -Space.xl),
+            column.centerXAnchor.constraint(equalTo: doc.centerXAnchor),
+            columnWidth,
+
+            empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
+            empty.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
+
+            debugPane.centerXAnchor.constraint(equalTo: centerXAnchor),
+            debugPane.widthAnchor.constraint(equalTo: composer.widthAnchor),
+            debugHeight,
+            debugPane.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -Space.sm),
+            debugScroll.topAnchor.constraint(equalTo: reveal.bottomAnchor, constant: 4),
+            debugScroll.bottomAnchor.constraint(equalTo: debugPane.bottomAnchor),
+            debugScroll.leadingAnchor.constraint(equalTo: debugPane.leadingAnchor),
+            debugScroll.trailingAnchor.constraint(equalTo: debugPane.trailingAnchor),
+            reveal.topAnchor.constraint(equalTo: debugPane.topAnchor, constant: 6),
+            reveal.trailingAnchor.constraint(equalTo: debugPane.trailingAnchor, constant: -8),
+
+            queueStrip.leadingAnchor.constraint(equalTo: composer.leadingAnchor, constant: 6),
+            queueStrip.trailingAnchor.constraint(lessThanOrEqualTo: composer.trailingAnchor),
+            queueStrip.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -6),
+            composer.centerXAnchor.constraint(equalTo: centerXAnchor),
+            wellWidth,
+            composer.bottomAnchor.constraint(equalTo: hint.topAnchor, constant: -6),
+
+            hint.centerXAnchor.constraint(equalTo: composer.centerXAnchor),
+            hint.widthAnchor.constraint(lessThanOrEqualTo: composer.widthAnchor),
+            hint.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Space.md),
+        ])
+    }
+
+    private var columnWidth: NSLayoutConstraint!
+    private var wellWidth: NSLayoutConstraint!
+    /// The message column and input bar stop widening here, centred.
+    private static let maxColumn: CGFloat = 820
+
+    override func layout() {
+        let w = max(240, min(bounds.width - Space.page * 2, Self.maxColumn))
+        if abs(columnWidth.constant - w) > 0.5 { columnWidth.constant = w }
+        if abs(wellWidth.constant - w) > 0.5 { wellWidth.constant = w }
+        super.layout()
+    }
+
+    private func wire() {
+        engine.onChanges = { [weak self] in self?.apply($0) }
+        engine.onState = { [weak self] _ in self?.stateChanged() }
+        engine.onRawLine = { [weak self] direction, line, malformed in
+            self?.debug(direction, line, malformed: malformed)
+        }
+    }
+
+    /// Put the cursor in the input field.
+    func focusInput() { composer.focus() }
+
+    // MARK: - header and state
+
+    func refreshHeader() {
+        titleLabel.stringValue = controller.title
+        subtitleLabel.stringValue = "\(controller.serverTitle) · \(controller.projectDir)"
+        subtitleLabel.toolTip = controller.host?.version.map { "Claude Code \($0)" }
+        composer.serverChip.title = "on \(controller.serverTitle)"
+        let dir = controller.projectDir
+        let folder = (dir as NSString).lastPathComponent
+        let project = AppModel.shared.projectList.first {
+            $0.server?.slug == controller.server.name && $0.project.path == dir
+        }
+        composer.folderChip.title = project?.title ?? (folder.isEmpty ? dir : folder)
+        composer.folderChip.toolTip = dir
+        composer.presetChip.title = controller.preset.label
+        composer.presetChip.tone = controller.preset == .fullTrust ? Ink.warning : nil
+        composer.modelChip.title = ChatModel.label(controller.model)
+    }
+
+    /// Show what is waiting to be sent once the current turn ends.
+    func refreshQueue() {
+        let n = controller.queued.count
+        if n > 0 {
+            queueLabel.stringValue = (n == 1 ? "Queued: " : "\(n) queued, next: ")
+                + (controller.queued.first ?? "")
+        }
+        Motion.setVisible(queueStrip, n > 0, in: self)
+    }
+
+    private func stateChanged() {
+        let state = engine.state
+        let working = state == .working
+        composer.isWorking = working
+        Motion.crossfade(statusLabel)
+        Motion.crossfade(statusDot)
+        Motion.pulse(statusDot, working)
+        updateThinking()
+        var disconnected = false
+        switch state {
+        case .idle:
+            statusDot.set(.idle); statusLabel.stringValue = "Not running"
+        case .ready:
+            statusDot.set(.online); statusLabel.stringValue = "Connected"
+        case .working:
+            statusDot.set(.connecting)
+            statusLabel.stringValue = engine.transcript.pendingPrompt != nil
+                ? "Waiting for you" : "Working…"
+        case .disconnected:
+            statusDot.set(.offline); statusLabel.stringValue = "Disconnected"
+            disconnected = true
+        }
+        Motion.setVisible(reconnect, disconnected, in: reconnect.superview)
+        refreshHeader()
+        controller.stateChanged()
+    }
+
+    private func presetMenu() -> NSMenu {
+        let menu = NSMenu()
+        for p in PermissionPreset.allCases {
+            let item = ClosureMenuItem(p.label, checked: p == controller.preset) { [weak self] in
+                self?.presetPicked(p)
+            }
+            item.toolTip = p.detail
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    private func presetPicked(_ preset: PermissionPreset) {
+        guard preset != controller.preset else { return }
+        guard preset == .fullTrust, let window else {
+            controller.setPreset(preset)
+            return
+        }
+        let a = NSAlert()
+        a.messageText = "Let Claude run anything on \(controller.serverTitle)?"
+        a.informativeText = "Full trust skips every permission check: Claude can run any "
+            + "command and change any file this account can reach, without asking. "
+            + "Use it only on machines that are yours."
+        a.alertStyle = .warning
+        a.addButton(withTitle: "Use Full Trust")
+        a.addButton(withTitle: "Cancel")
+        a.beginSheetModal(for: window) { [weak self] r in
+            guard let self else { return }
+            if r == .alertFirstButtonReturn { self.controller.setPreset(preset) }
+            self.refreshHeader()
+        }
+    }
+
+    // MARK: - messages
+
+    private func makeRow(_ item: ChatItem) -> ChatRow {
+        let resize: () -> Void = { [weak self] in self?.contentResized() }
+        switch item {
+        case .user:
+            return UserRow(item)
+        case .assistant:
+            let r = AssistantRow(item)
+            r.onResize = resize
+            return r
+        case .tool:
+            let r = ToolRow(item)
+            r.onResize = resize
+            r.onRerun = { [weak self] in self?.controller.rerunWithMorePermissions() }
+            return r
+        case .shell(let card):
+            let r = ShellRow(item)
+            r.onResize = resize
+            r.onStop = { [weak self] in self?.controller.stopShell(id: card.id) }
+            r.onSend = { [weak self] in self?.askAboutShell(id: card.id) }
+            return r
+        case .notice:
+            return NoticeRow(item)
+        case .prompt(let card):
+            let r = PromptRow(item)
+            r.onResize = resize
+            r.onDecide = { [weak self] allow, always in
+                self?.controller.answerPrompt(
+                    id: card.id, allow: allow, always: always,
+                    message: card.toolName == "ExitPlanMode" && !allow
+                        ? "The user wants to keep planning. Ask what should change." : nil)
+            }
+            r.onAnswer = { [weak self] answers in
+                self?.controller.answerPrompt(id: card.id, allow: true, answers: answers)
+            }
+            return r
+        }
+    }
+
+    private func add(_ row: ChatRow, animated: Bool = false) {
+        row.translatesAutoresizingMaskIntoConstraints = false
+        rows.append(row)
+        // the thinking indicator stays last
+        column.insertArrangedSubview(row, at: rows.count - 1)
+        row.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        if animated && window != nil {
+            // your own message pops up from the input bar; everything else rises in
+            Motion.appear(row, rise: row is UserRow ? 22 : 10)
+        }
+    }
+
+    /// Dots under the list while a turn is running and no text is streaming.
+    private func updateThinking() {
+        var show = engine.state == .working
+        if show, case .assistant(_, _, true)? = engine.transcript.items.last { show = false }
+        if show, case .tool(let card)? = engine.transcript.items.last, card.status == .running {
+            show = false
+        }
+        // waiting on the user, not on Claude
+        if engine.transcript.pendingPrompt != nil { show = false }
+        guard thinking.isHidden == show else { return }
+        thinking.isHidden = !show
+        if show { thinking.start(); Motion.appear(thinking, rise: 6) } else { thinking.stop() }
+        contentResized()
+    }
+
+    /// The next scroll to the bottom should glide rather than jump.
+    private var glide = false
+
+    private func rebuildRows() {
+        rows.forEach { column.removeArrangedSubview($0); $0.removeFromSuperview() }
+        rows = []
+        engine.transcript.items.forEach { add(makeRow($0)) }
+        empty.isHidden = !rows.isEmpty
+        pinned = true
+        scrollToBottomSoon()
+    }
+
+    private func apply(_ changes: [Transcript.Change]) {
+        let items = engine.transcript.items
+        for change in changes {
+            switch change {
+            case .appended(let i):
+                guard i == rows.count, i < items.count else { rebuildRows(); return }
+                add(makeRow(items[i]), animated: true)
+                // your own message always brings the list to the bottom
+                if case .user = items[i] { pinned = true }
+                glide = true
+            case .updated(let i):
+                guard i < rows.count, i < items.count else { continue }
+                rows[i].update(items[i])
+            }
+        }
+        if empty.isHidden != !rows.isEmpty {
+            Motion.crossfade(self)
+            empty.isHidden = !rows.isEmpty
+        }
+        updateThinking()
+        contentResized()
+        if engine.state == .working {
+            let waiting = engine.transcript.pendingPrompt != nil
+            let text = waiting ? "Waiting for you" : "Working…"
+            if statusLabel.stringValue != text {
+                Motion.crossfade(statusLabel)
+                statusLabel.stringValue = text
+            }
+        }
+    }
+
+    @objc private func scrolled() {
+        let clip = scroll.contentView.bounds
+        pinned = clip.maxY >= doc.frame.height - 48
+    }
+
+    private var gliding = false
+
+    @objc private func docResized() {
+        // a glide in progress finishes at the bottom by itself
+        if pinned && !gliding { scrollToBottom() }
+    }
+
+    /// Keep the newest message in view, unless the user has scrolled up to
+    /// read something.
+    private func contentResized() {
+        if pinned { scrollToBottomSoon() }
+    }
+
+    private func scrollToBottom(animated: Bool = false) {
+        let y = max(0, doc.frame.height - scroll.contentView.bounds.height)
+        gliding = animated
+        Motion.scroll(scroll, to: NSPoint(x: 0, y: y), animated: animated) { [weak self] in
+            guard let self, animated else { return }
+            self.gliding = false
+            // the list may have grown while the glide was running
+            if self.pinned { self.scrollToBottom() }
+        }
+    }
+
+    private func scrollToBottomSoon() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pinned else { return }
+            self.layoutSubtreeIfNeeded()
+            // a new message glides into view; streaming text just follows
+            self.scrollToBottom(animated: self.glide)
+            self.glide = false
+        }
+    }
+
+    // MARK: - input
+
+    private func submit(_ text: String) -> Bool {
+        // a message typed while Claude is busy waits its turn; the controller
+        // queues it. A shell command runs right away, alongside.
+        controller.submit(text)
+        return true
+    }
+
+    /// "Send to Claude" on a shell card: ask what to do with the output.
+    private func askAboutShell(id: String) {
+        guard let window else { return }
+        guard engine.state != .working else { NSSound.beep(); return }
+        let a = NSAlert()
+        a.messageText = "Send this command and its output to Claude"
+        a.informativeText = "Add what you want done with it, or leave it empty."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = "Fix the failures."
+        a.accessoryView = field
+        a.addButton(withTitle: "Send")
+        a.addButton(withTitle: "Cancel")
+        a.window.initialFirstResponder = field
+        a.beginSheetModal(for: window) { [weak self] r in
+            guard r == .alertFirstButtonReturn else { return }
+            self?.controller.sendShellToClaude(id: id, instruction: field.stringValue)
+        }
+    }
+
+    // MARK: - debug pane
+
+    private func debug(_ direction: ChatLog.Direction, _ line: String, malformed: Bool) {
+        let arrow: String
+        var color = Text.secondary
+        switch direction {
+        case .sent: arrow = "→"; color = Ink.info
+        case .received: arrow = "←"
+        case .note: arrow = "!"; color = Ink.warning
+        case .shell: arrow = "$"
+        }
+        if malformed { color = Ink.error }
+        let shown = line.count > 700 ? String(line.prefix(700)) + " …" : line
+        let entry = ("\(arrow) \(malformed ? "[not valid JSON] " : "")\(shown)\n", color)
+        debugLines.append(entry)
+        if debugLines.count > 1500 { debugLines.removeFirst(300); if debugVisible { renderDebug() } }
+        else if debugVisible { appendDebug(entry) }
+    }
+
+    private func appendDebug(_ entry: (String, NSColor)) {
+        guard let storage = debugText.textStorage else { return }
+        let atEnd = debugText.visibleRect.maxY >= debugText.bounds.height - 30
+        storage.append(NSAttributedString(string: entry.0, attributes: [
+            .font: Fonts.mono(10.5), .foregroundColor: entry.1]))
+        if atEnd { debugText.scrollToEndOfDocument(nil) }
+    }
+
+    private func renderDebug() {
+        debugText.textStorage?.setAttributedString(NSAttributedString())
+        debugLines.forEach(appendDebug)
+        debugText.scrollToEndOfDocument(nil)
+    }
+
+    /// For the development autopilot, which can't click the button.
+    @objc func toggleDebugForTesting() { toggleDebug() }
+
+    private func toggleDebug() {
+        debugVisible.toggle()
+        if debugVisible {
+            debugPane.isHidden = false
+            debugPane.alphaValue = 0
+            renderDebug()
+        }
+        let show = debugVisible
+        Motion.layout(self, {
+            self.debugHeight.constant = show ? 220 : 0
+            self.debugPane.animator().alphaValue = show ? 1 : 0
+        }, completion: { [weak self] in
+            guard let self, !self.debugVisible else { return }
+            self.debugPane.isHidden = true
+        })
+        contentResized()
+    }
+}

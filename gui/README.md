@@ -77,6 +77,51 @@ Opening several projects on one server reuses a single authenticated connection
 (`ControlMaster` on a per-server socket), so you're asked for the password once.
 Turn it off in Settings → Appearance.
 
+## Chat mode
+
+The **Chat** section runs Claude Code on a server as a conversation instead of a
+terminal. Opening it turns the sidebar into the list of chats (search, filter by
+server, "Menu" to go back); the right side is the selected chat, or the new-chat
+screen. The message box carries the choices: server, project folder (projects,
+recent folders, browse, or a typed path) and permissions. Sending the first
+message creates the chat. Filtering the list to one server also shows Claude
+sessions started there outside the app, ready to resume.
+
+* Claude Code runs headless (`claude -p --input-format stream-json
+  --output-format stream-json`) on an ssh exec channel with no pty. Its JSON
+  events become the message list: streamed Markdown, tool cards, results.
+* A line starting with `!` is a shell command. It runs in the project folder on
+  its own channel and streams into a card, with Stop and "Send to Claude". Each
+  one is a fresh shell, so `cd` and `export` don't carry over.
+* **Terminal** opens a normal terminal tab on the same server in that folder.
+* The permission menu sets what Claude may do unasked: Ask-free edits, Ask
+  every time, Plan first, Read-only, Full trust. It applies when Claude Code
+  starts, so changing it restarts the process and resumes the session. The
+  model menu beside it works the same way.
+* Claude Code runs with `--permission-prompt-tool stdio`, so whatever the mode
+  doesn't cover comes to the chat as a card: Allow / Always in this chat / Deny
+  for a tool, choices to pick for Claude's own questions (AskUserQuestion), and
+  Approve / Keep planning for a plan. "Always" is kept for the session only;
+  nothing is written on the server. Read-only refuses instead of asking.
+* A message typed while Claude is busy is queued and sent when the turn ends.
+  To-do lists show as checklists and file edits as diffs. When the app is in
+  the background, a notification says when Claude finishes or needs an answer.
+* With "durable sessions" on and tmux on the server, Claude Code runs inside
+  tmux and talks through files in `~/.sshclaude/<chat>/`. A dropped connection,
+  or quitting the app, does not stop the turn; reconnecting reads from the last
+  line seen. "Clean up" on the server page removes finished chats.
+* Everything rides the server's existing control socket: one ssh connection
+  for the chat, its commands and any terminal tabs. Nothing is installed on the
+  server.
+
+Chats are kept in `~/.config/sshm/chats.json`, and every raw line exchanged with
+Claude Code in `~/.config/sshm/chats/<id>.log` (the Debug button shows it live).
+
+The parser, transcript model and engine are the `ChatCore` target, which has no
+AppKit in it. `swift test` runs its tests; `swift run chatprobe --dir <folder>
+"a message"` drives the engine from a terminal. A debug build also honours
+`SSHM_CHAT_LOCAL=1`, which runs chat channels in a local shell instead of ssh.
+
 ## Agents
 
 Seeded: Claude Code, Claude Code (continue), **Command Code** (`cmd`), Codex,

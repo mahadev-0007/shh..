@@ -14,10 +14,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Notifier.shared.configure()
         RemoteAccess.shared.resume()
         let c = MainWindowController()
-        c.showWindow(nil)
-        c.window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if ChatDev.isAutopilot {
+            // a test run must not take the keyboard away from whoever is working
+            NSApp.setActivationPolicy(.accessory)
+            c.window?.orderBack(nil)
+        } else {
+            c.showWindow(nil)
+            c.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         main = c
+        ChatDev.startAutopilot(c)
     }
 
     /// shh://join?… links from an invite.
@@ -31,6 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ n: Notification) {
         main?.root.shell.terminals.closeAll()
+        ChatManager.shared.closeAll()
         MetaStore.shared.saveNow()
     }
 
@@ -89,8 +97,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         go.addItem(item("Projects", #selector(MainWindowController.showProjects(_:)), "2", sectionKeys))
         go.addItem(item("Servers", #selector(MainWindowController.showServers(_:)), "3", sectionKeys))
         go.addItem(item("Sessions", #selector(MainWindowController.showSessions(_:)), "4", sectionKeys))
-        go.addItem(item("Files", #selector(MainWindowController.showFiles(_:)), "5", sectionKeys))
-        go.addItem(item("Settings", #selector(MainWindowController.showSettings(_:)), "6", sectionKeys))
+        go.addItem(item("Chat", #selector(MainWindowController.showChat(_:)), "5", sectionKeys))
+        go.addItem(item("Files", #selector(MainWindowController.showFiles(_:)), "6", sectionKeys))
+        go.addItem(item("Settings", #selector(MainWindowController.showSettings(_:)), "7", sectionKeys))
         go.addItem(.separator())
         go.addItem(item("Toggle Appearance", #selector(MainWindowController.toggleTheme(_:)), "t",
                         [.command, .option]))

@@ -279,9 +279,15 @@ class Surface: ThemedView {
         }
     }
 
+    override func mouseDown(with event: NSEvent) {
+        guard isInteractive else { super.mouseDown(with: event); return }
+        Motion.press(self, down: true, scale: 0.975)
+    }
+
     override func mouseUp(with event: NSEvent) {
-        guard isInteractive,
-              bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        guard isInteractive else { super.mouseUp(with: event); return }
+        Motion.press(self, down: false)
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         onClick?(event)
     }
 }

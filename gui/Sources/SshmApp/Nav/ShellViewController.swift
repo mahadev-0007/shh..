@@ -163,6 +163,7 @@ final class ShellViewController: NSViewController {
                 (self?.topPage as? ServersPageVC)?.addServer() }),
             ("Go to dashboard", "square.grid.2x2", { [weak self] in self?.root?.go(to: .dashboard) }),
             ("Go to sessions", "terminal", { [weak self] in self?.root?.go(to: .sessions) }),
+            ("Go to chat", "bubble.left.and.bubble.right", { [weak self] in self?.root?.go(to: .chat) }),
             ("Go to files", "folder", { [weak self] in self?.root?.go(to: .files) }),
             ("Settings", "gearshape", { [weak self] in self?.root?.go(to: .settings) }),
             ("Toggle appearance", "circle.lefthalf.filled", { [weak self] in self?.cycleTheme() }),
@@ -179,7 +180,7 @@ final class ShellViewController: NSViewController {
     func show(section s: RailSection) {
         section = s
         if stacks[s] == nil { stacks[s] = [makeRoot(for: s)] }
-        present(top!)
+        present(top!, .fade)
         refreshPills()
         topBar.setPrimary(title: s == .servers ? "New server" : "New project")
     }
@@ -191,6 +192,7 @@ final class ShellViewController: NSViewController {
         case .projects:  page = ProjectsPageVC()
         case .servers:   page = ServersPageVC()
         case .sessions:  page = SessionsPageVC(host: terminals)
+        case .chat:      page = ChatRootPageVC()
         case .files:     page = FilesHomePageVC()
         case .settings:  page = SettingsPageVC()
         }
@@ -213,7 +215,7 @@ final class ShellViewController: NSViewController {
         page.onBack = { [weak self] in self?.pop() }
         stacks[section, default: []].append(page)
         page.installBackButton()
-        present(page)
+        present(page, .push)
         refreshPills()
     }
 
@@ -222,14 +224,17 @@ final class ShellViewController: NSViewController {
         let gone = stack.removeLast()
         stacks[section] = stack
         gone.removeFromParent()
-        present(stack.last!)
+        present(stack.last!, .pop)
         refreshPills()
     }
 
-    private func present(_ page: PageViewController) {
+    private func present(_ page: PageViewController, _ motion: Motion.Navigation = .fade) {
         let incoming = page.view
         if page.parent == nil { addChild(page) }
         incoming.translatesAutoresizingMaskIntoConstraints = false
+        // a page sliding in over the last one, as on a phone; nothing to
+        // animate when the page is already the one on screen
+        if incoming.superview !== container { Motion.navigate(container, motion) }
 
         for v in container.subviews { v.removeFromSuperview() }
         container.addSubview(incoming)

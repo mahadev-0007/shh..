@@ -1,0 +1,538 @@
+import AppKit
+import ChatCore
+
+extension Notification.Name {
+    /// The set of chats, or one chat's title or state, changed.
+    static let chatsChanged = Notification.Name("sshm.chatsChanged")
+    /// A different chat, or the new-chat screen, should be on screen.
+    static let chatSelectionChanged = Notification.Name("sshm.chatSelectionChanged")
+}
+
+/// One open chat: its engine, its saved record, and the shell commands run
+/// from its input bar. Lives as long as the chat is open, whichever page is on
+/// screen, so leaving the chat page never interrupts Claude.
+final class ChatController {
+    let server: Server
+    private(set) var record: ChatRecord
+    let engine: ChatEngine
+    let logURL: URL
+
+    private let store: ChatStore
+    private var shells: [String: ProcessChannel] = [:]
+    /// Remote process ids of running shell commands, by card id.
+    private var shellPIDs: [String: String] = [:]
+    /// True when this chat's Claude Code runs in tmux and outlives the app.
+    let durable: Bool
+    private var saveLines: DispatchWorkItem?
+    private var retries = 0
+    private var retryWork: DispatchWorkItem?
+    private var shellCounter = 0
+    private(set) var host: ClaudeHost?
+
+    /// The chat screen. Built once and kept, so scroll position and a
+    /// half-typed message survive navigating away.
+    private(set) var view: ChatView!
+
+    var title: String { record.title }
+    var projectDir: String { record.projectDir }
+    var serverTitle: String {
+        AppModel.shared.serverVM(slug: server.name)?.title ?? server.name
+    }
+    var accent: NSColor {
+        AppModel.shared.serverVM(slug: server.name)?.accent ?? Ink.accent
+    }
+
+    var preset: PermissionPreset {
+        store.workspace(server: server.name, projectDir: record.projectDir).preset
+    }
+
+    var shellHistory: [String] {
+        store.workspace(server: server.name, projectDir: record.projectDir).shellHistory
+    }
+
+    init(server: Server, record: ChatRecord, store: ChatStore) {
+        self.server = server
+        self.record = record
+        self.store = store
+        self.logURL = store.logURL(chatID: record.id)
+
+        let log = ChatLog(url: logURL)
+        let dir = record.projectDir
+        let slug = server.name
+        let launch: () -> ClaudeLaunch = { [store] in
+            ClaudeLaunch(projectDir: dir,
+                         preset: store.workspace(server: slug, projectDir: dir).preset,
+                         model: ChatDev.model
+                            ?? store.workspace(server: slug, projectDir: dir).model)
+        }
+        let makeChannel: (String) -> ProcessChannel = {
+            ChatSSH.channel(server: server, command: $0)
+        }
+        // With durable sessions on, Claude Code runs inside tmux on the server
+        // and survives a dropped connection. A chat keeps whichever mode it
+        // was created in, so its saved line count stays meaningful.
+        durable = record.durable ?? AppModel.shared.settings.durableSessions
+        let transport: ChatTransport
+        var durableTransport: DurableTransport?
+        if durable {
+            let t = DurableTransport(
+                chatID: record.id, linesRead: record.remoteLines ?? 0,
+                launch: launch, makeChannel: makeChannel,
+                utility: { command, input, done in
+                    ChatSSH.run(server: server, command: command, input: input, completion: done)
+                })
+            durableTransport = t
+            transport = t
+        } else {
+            transport = DirectTransport(launch: launch, makeChannel: makeChannel)
+        }
+        // a chat that was open before comes back with its messages
+        engine = ChatEngine(transport: transport, log: log, resume: record.sessionID,
+                            transcript: log.replay(endTurn: !durable))
+        self.record.durable = durable
+        durableTransport?.onProgress = { [weak self] n in self?.linesRead(n) }
+        self.durableTransport = durableTransport
+
+        engine.onSessionID = { [weak self] sid in
+            self?.updateRecord { $0.sessionID = sid }
+        }
+        view = ChatView(controller: self)
+        engine.onPrompt = { [weak self] card in self?.prompted(card) }
+        engine.onTurnDone = { [weak self] ok in self?.turnDone(ok) }
+        checkHost()
+        // if Claude Code is still running from last time, pick up its output
+        // (a chat that has never read a line has nothing to pick up)
+        if durable, record.remoteLines != nil { engine.resumeIfRunning() }
+    }
+
+    private weak var durableTransport: DurableTransport?
+
+    /// Development only: lose the connection as a network drop would.
+    func simulateDrop() { durableTransport?.simulateDrop() }
+
+    /// Remember how far into out.jsonl we have read. It changes with every
+    /// line, so it is saved at most twice a second.
+    private func linesRead(_ n: Int) {
+        record.remoteLines = n
+        retries = 0
+        guard saveLines == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.saveLines = nil
+            self.store.save(self.record)
+        }
+        saveLines = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    /// A durable chat reconnects by itself: nothing is lost by trying, since
+    /// reading resumes from the last line seen.
+    private func scheduleReconnect() {
+        retryWork?.cancel()
+        guard durable, AppModel.shared.settings.autoReconnect,
+              case .disconnected = engine.state else { return }
+        // Each try is a new connection, and a server that sees too many in a
+        // row starts refusing them. Slow down, then leave it to the Reconnect
+        // button.
+        let waits: [Double] = [2, 5, 10, 20, 30, 60, 60, 60]
+        guard retries < waits.count else { return }
+        let wait = waits[retries]
+        retries += 1
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, case .disconnected = self.engine.state else { return }
+            if NetworkWatch.shared.isOnline {
+                self.engine.reconnect()
+            } else {
+                NetworkWatch.shared.onceOnline { [weak self] in self?.scheduleReconnect() }
+            }
+        }
+        retryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+    }
+
+    /// The view tells us when the engine's state moves, so lists elsewhere
+    /// can show which chats are busy.
+    func stateChanged() {
+        NotificationCenter.default.post(name: .chatsChanged, object: nil)
+        if case .disconnected = engine.state { scheduleReconnect() }
+    }
+
+    private func updateRecord(_ body: (inout ChatRecord) -> Void) {
+        body(&record)
+        store.save(record)
+        NotificationCenter.default.post(name: .chatsChanged, object: nil)
+    }
+
+    /// Confirm Claude Code is there before the first message needs it.
+    private func checkHost() {
+        RemoteClaude.check(server) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let host):
+                self.host = host
+                if !host.hasClaude {
+                    self.engine.addNotice(
+                        "Claude Code isn't on the PATH of a login shell on \(self.serverTitle). "
+                        + "Install it there and sign in (run `claude` once in a terminal), "
+                        + "then send a message.", isError: true)
+                }
+            case .failure(let e):
+                self.engine.addNotice("Couldn't reach \(self.serverTitle): "
+                                      + e.localizedDescription, isError: true)
+            }
+            self.view.refreshHeader()
+        }
+    }
+
+    // MARK: - input
+
+    /// Whatever was typed in the input bar. `!` means a shell command.
+    func submit(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if text.hasPrefix("!") {
+            let command = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
+            if !command.isEmpty { runShell(command) }
+            return
+        }
+        sendToClaude(text)
+    }
+
+    /// Messages typed while Claude was busy, sent in order as turns finish.
+    private(set) var queued: [String] = []
+
+    var model: String? {
+        store.workspace(server: server.name, projectDir: record.projectDir).model
+    }
+
+    func setModel(_ model: String?) {
+        guard model != self.model else { return }
+        store.updateWorkspace(server: server.name, projectDir: record.projectDir) {
+            $0.model = model
+        }
+        // like permissions, the model is fixed when Claude Code starts
+        if engine.state == .working {
+            engine.addNotice("The model changes to \(ChatModel.label(model)) with the next "
+                           + "message after this turn.")
+            restartPending = true
+        } else {
+            engine.restart()
+            engine.addNotice("Model: \(ChatModel.label(model)).")
+        }
+        view.refreshHeader()
+    }
+    private var restartPending = false
+
+    private func turnDone(_ ok: Bool) {
+        if restartPending {
+            restartPending = false
+            engine.restart()
+        }
+        if !queued.isEmpty, ok {
+            let next = queued.removeFirst()
+            view.refreshQueue()
+            DispatchQueue.main.async { [weak self] in self?.sendToClaude(next) }
+            return
+        }
+        if !ok, !queued.isEmpty {
+            // don't pile messages onto a turn that failed or was stopped
+            engine.addNotice("\(queued.count) queued message\(queued.count == 1 ? " was" : "s were") "
+                           + "not sent because the turn didn't finish.")
+            queued = []
+            view.refreshQueue()
+        }
+        if !NSApp.isActive {
+            Notifier.shared.notifySharing(
+                title: ok ? "Claude finished" : "Claude stopped",
+                body: "\(title) · \(serverTitle)")
+        }
+    }
+
+    func clearQueue() {
+        queued = []
+        view.refreshQueue()
+    }
+
+    func sendToClaude(_ text: String) {
+        if engine.state == .working {
+            queued.append(text)
+            view.refreshQueue()
+            return
+        }
+        if case .disconnected = engine.state { engine.reconnect() }
+        engine.send(text)
+        updateRecord {
+            if $0.title == "New chat" { $0.title = chatTitle(from: text) }
+            $0.lastUsed = Date().timeIntervalSince1970
+        }
+    }
+
+    func stop() {
+        // stopping means stop: nothing queued should fire afterwards
+        if !queued.isEmpty { clearQueue() }
+        engine.stop()
+    }
+
+    /// Claude Code is asking: may it use a tool, or what are the answers.
+    private func prompted(_ card: PromptCard) {
+        // Read-only means what it says. Claude's own questions still get asked.
+        if preset == .readOnly && !card.isQuestion {
+            engine.answerPrompt(id: card.id, allow: false,
+                                message: "This chat is read-only. The user has not allowed "
+                                       + "changes or commands here.")
+            return
+        }
+        NotificationCenter.default.post(name: .chatsChanged, object: nil)
+        // the answer is needed before anything else happens; say so if the
+        // app is in the background
+        if !NSApp.isActive {
+            NSApp.requestUserAttention(.informationalRequest)
+            Notifier.shared.notifySharing(
+                title: card.isQuestion ? "Claude has a question"
+                     : (card.toolName == "ExitPlanMode" ? "Claude's plan is ready"
+                        : "Claude needs permission"),
+                body: card.isQuestion ? (card.questions.first?.question ?? title)
+                    : "\(card.toolName) \(card.summary) · \(title)")
+        }
+    }
+
+    func answerPrompt(id: String, allow: Bool, always: Bool = false,
+                      answers: [(question: String, answer: String)]? = nil,
+                      message: String? = nil) {
+        engine.answerPrompt(id: id, allow: allow, always: always, answers: answers,
+                            message: message)
+        NotificationCenter.default.post(name: .chatsChanged, object: nil)
+    }
+
+    func reconnect() { engine.reconnect() }
+
+    func setPreset(_ preset: PermissionPreset) {
+        guard preset != self.preset else { return }
+        store.updateWorkspace(server: server.name, projectDir: record.projectDir) {
+            $0.preset = preset
+        }
+        // flags are fixed when Claude Code starts, so it has to start again;
+        // the session resumes, nothing is lost
+        if engine.state == .working {
+            engine.addNotice("Permissions change to “\(preset.label)” after this turn "
+                           + "is stopped or finishes and the next message is sent.")
+        } else {
+            engine.restart()
+            engine.addNotice("Permissions: \(preset.label).")
+        }
+        view.refreshHeader()
+    }
+
+    /// Restart with the next wider preset and try the last request again.
+    func rerunWithMorePermissions() {
+        guard let wider = preset.wider, engine.state != .working else { return }
+        setPreset(wider)
+        sendToClaude("Permissions have been widened. Please try again what was "
+                   + "blocked in your last turn.")
+    }
+
+    // MARK: - shell commands
+
+    func runShell(_ command: String) {
+        guard ShellQuote.isSafe(command) else {
+            engine.addNotice("A shell command has to fit on one line.", isError: true)
+            return
+        }
+        store.updateWorkspace(server: server.name, projectDir: record.projectDir) {
+            $0.shellHistory.removeAll { $0 == command }
+            $0.shellHistory.append(command)
+            if $0.shellHistory.count > 200 { $0.shellHistory.removeFirst() }
+        }
+
+        shellCounter += 1
+        let id = "sh-\(Int(Date().timeIntervalSince1970))-\(shellCounter)"
+        let started = Date()
+        engine.addShell(ShellCard(id: id, command: command, output: "", exitCode: nil,
+                                  startedAt: started, duration: nil, stopped: false))
+
+        let channel = ChatSSH.channel(
+            server: server,
+            command: ClaudeCommand.shellCommand(command, projectDir: record.projectDir))
+        // stdout and stderr interleave into one card, as they would in a terminal
+        var pending = Data()
+        let feed: (Data) -> Void = { [weak self] data in
+            // a chunk can end in the middle of a character; hold those bytes back
+            pending.append(data)
+            var cut = pending.count
+            while cut > 0, cut > pending.count - 4,
+                  String(data: pending.prefix(cut), encoding: .utf8) == nil { cut -= 1 }
+            if cut <= pending.count - 4 || cut == 0 { cut = pending.count }
+            var text = String(decoding: pending.prefix(cut), as: UTF8.self)
+            pending = Data(pending.dropFirst(cut))
+            // the first line names the remote process, for Stop; it isn't output
+            if text.hasPrefix(ClaudeCommand.pidMarker), let nl = text.firstIndex(of: "\n") {
+                let pid = text[text.index(text.startIndex,
+                                          offsetBy: ClaudeCommand.pidMarker.count)..<nl]
+                self?.shellPIDs[id] = String(pid)
+                text = String(text[text.index(after: nl)...])
+                if text.isEmpty { return }
+            }
+            self?.engine.updateShell(id: id) {
+                $0.output += text
+                // a runaway command must not eat the app's memory
+                if $0.output.utf8.count > 2_000_000 {
+                    $0.output = "[earlier output dropped]\n" + String($0.output.suffix(1_000_000))
+                }
+            }
+        }
+        channel.onStdout = feed
+        channel.onStderr = feed
+        channel.onExit = { [weak self] code in
+            guard let self else { return }
+            self.shells[id] = nil
+            self.shellPIDs[id] = nil
+            self.engine.updateShell(id: id) {
+                $0.duration = Date().timeIntervalSince(started)
+                if !$0.stopped { $0.exitCode = code }
+                if code == ClaudeCommand.exitNoSuchDir && $0.output.isEmpty {
+                    $0.output = "That folder doesn't exist on the server.\n"
+                }
+            }
+            if let i = self.engine.transcript.items.lastIndex(where: { $0.id == id }),
+               case .shell(let card) = self.engine.transcript.items[i] {
+                self.engine.logShell(card)
+            }
+        }
+        // nothing to type into it: end of input straight away
+        do {
+            try channel.start()
+            channel.closeInput()
+            shells[id] = channel
+        } catch {
+            engine.updateShell(id: id) {
+                $0.output = "Could not start ssh: \(error.localizedDescription)\n"
+                $0.exitCode = 127
+            }
+        }
+    }
+
+    /// Closing the channel is what stops the command on the server.
+    func stopShell(id: String) {
+        engine.updateShell(id: id) { $0.stopped = true }
+        if let pid = shellPIDs[id], pid.allSatisfy(\.isNumber) {
+            ChatSSH.run(server: server, command: ClaudeCommand.killCommand(pid: pid)) { _ in }
+        }
+        shells[id]?.terminate()
+    }
+
+    /// Hand a finished command and its output to Claude as context.
+    func sendShellToClaude(id: String, instruction: String) {
+        guard let item = engine.transcript.items.last(where: { $0.id == id }),
+              case .shell(let card) = item else { return }
+        var output = card.output
+        // the end of the output is where the failures are
+        let limit = 12_000
+        if output.count > limit {
+            output = "[… \(output.count - limit) earlier characters left out …]\n"
+                   + String(output.suffix(limit))
+        }
+        let status = card.stopped ? "stopped before it finished"
+                                  : "exit code \(card.exitCode ?? 0)"
+        let ask = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        sendToClaude("I ran `\(card.command)` in the project folder (\(status)). Output below."
+                   + (ask.isEmpty ? "" : " \(ask)")
+                   + "\n\n```\n\(output)\n```")
+    }
+
+    // MARK: - lifetime
+
+    var isLive: Bool { engine.state != .idle || !shells.isEmpty }
+
+    /// Close the chat in the app. A durable chat's Claude Code keeps running
+    /// on the server unless `endRemote` says to stop it too.
+    func close(endRemote: Bool = false) {
+        retryWork?.cancel()
+        saveLines?.perform()
+        shells.keys.forEach(stopShell)
+        shells.removeAll()
+        engine.shutdown(endRemote: endRemote || !durable)
+    }
+}
+
+/// Every chat that is open right now, and the store behind them.
+final class ChatManager {
+    static let shared = ChatManager()
+
+    let store = ChatStore(directory: ConfigPaths.dir)
+    private var open: [String: ChatController] = [:]
+
+    func controller(id: String) -> ChatController? { open[id] }
+
+    /// The chat on screen in the Chat section; nil is the new-chat screen.
+    private(set) var selectedID: String?
+    /// Where the next new chat should start, when it was asked for from a
+    /// particular place.
+    var draftOrigin: (server: String, dir: String?)?
+
+    func select(_ id: String?) {
+        selectedID = id
+        NotificationCenter.default.post(name: .chatSelectionChanged, object: nil)
+    }
+
+    var openChats: [ChatController] { Array(open.values) }
+
+    /// Open a saved chat, or bring back the one already open.
+    func controller(for record: ChatRecord) -> ChatController? {
+        if let c = open[record.id] { return c }
+        guard let server = ServerStore.shared.servers.first(where: { $0.name == record.server })
+        else { return nil }
+        let c = ChatController(server: server, record: record, store: store)
+        open[record.id] = c
+        NotificationCenter.default.post(name: .chatsChanged, object: nil)
+        return c
+    }
+
+    /// A brand-new chat in a folder.
+    func newChat(server: Server, projectDir: String) -> ChatController? {
+        let record = ChatRecord(server: server.name, projectDir: projectDir)
+        store.save(record)
+        return controller(for: record)
+    }
+
+    /// Resume a session found on the server, reusing its saved chat if this
+    /// app has opened it before.
+    func resume(server: Server, session: RemoteSession) -> ChatController? {
+        if let known = store.chat(server: server.name, sessionID: session.sessionID) {
+            return controller(for: known)
+        }
+        var record = ChatRecord(server: server.name, projectDir: session.cwd,
+                                sessionID: session.sessionID, title: session.title)
+        record.lastUsed = Date().timeIntervalSince1970
+        store.save(record)
+        let c = controller(for: record)
+        c?.engine.addNotice("Resumed a session started outside this app. Claude has the "
+                          + "full conversation; earlier messages aren't shown here.")
+        return c
+    }
+
+    func close(id: String) {
+        if selectedID == id { select(nil) }
+        open[id]?.close()
+        open[id] = nil
+        NotificationCenter.default.post(name: .chatsChanged, object: nil)
+    }
+
+    func delete(id: String) {
+        let record = store.chat(id: id)
+        if selectedID == id { select(nil) }
+        open[id]?.close(endRemote: true)
+        open[id] = nil
+        // a durable chat also has a tmux session and a folder on the server
+        if let record, record.durable == true,
+           let server = ServerStore.shared.servers.first(where: { $0.name == record.server }) {
+            RemoteClaude.cleanUp(server, only: [record.id]) { _ in }
+        }
+        store.delete(id: id)
+        NotificationCenter.default.post(name: .chatsChanged, object: nil)
+    }
+
+    func closeAll() {
+        open.values.forEach { $0.close() }
+        open.removeAll()
+    }
+}

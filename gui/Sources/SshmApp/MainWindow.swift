@@ -49,6 +49,7 @@ final class MainWindowController: NSWindowController {
     @objc func showProjects(_ sender: Any?)  { root.go(to: .projects) }
     @objc func showServers(_ sender: Any?)   { root.go(to: .servers) }
     @objc func showSessions(_ sender: Any?)  { root.go(to: .sessions) }
+    @objc func showChat(_ sender: Any?)      { root.go(to: .chat) }
     @objc func showFiles(_ sender: Any?)     { root.go(to: .files) }
     @objc func commandPalette(_ sender: Any?) { root.shell.openPalette() }
     @objc func toggleTheme(_ sender: Any?)   { root.shell.cycleTheme() }

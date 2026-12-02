@@ -152,7 +152,9 @@ final class SoftButton: ThemedView {
     }
     override func mouseEntered(with event: NSEvent) { hovering = true; applyTheme() }
     override func mouseExited(with event: NSEvent) { hovering = false; applyTheme() }
+    override func mouseDown(with event: NSEvent) { Motion.press(self, down: true) }
     override func mouseUp(with event: NSEvent) {
+        Motion.press(self, down: false)
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
 }
