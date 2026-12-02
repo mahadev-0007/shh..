@@ -5,6 +5,31 @@
         <description>Updates for ArkConnect</description>
         <language>en</language>
         <item>
+            <title>1.4.1</title>
+            <pubDate>Wed, 02 Dec 2026 16:02:50 +0000</pubDate>
+            <sparkle:version>40</sparkle:version>
+            <sparkle:shortVersionString>1.4.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+
+Attach files in chat, and send a queued message without waiting.
+
+- **Attach files and pictures to a chat message.** Use the new Attach button,
+  drop files onto the conversation, or paste a file or a screenshot into the
+  message box. They are copied to the server when you send, and Claude opens
+  them from there. Works when starting a new chat too.
+- **Send now.** A message queued while Claude is busy has a Send now button:
+  it stops what Claude is doing and sends your message straight away.
+- **Fixed:** a long multi-line message could show as an empty bubble.
+
+Attached files go to `~/.sshclaude/uploads` on the server. Folders and files
+over 200 MB are not attached; copy those in Files.]]></description>
+            <enclosure url="https://github.com/mahadev-0007/shh../releases/download/v1.4.1/shh-1.4.1.zip"
+                       length="6842447"
+                       type="application/octet-stream"
+                       sparkle:edSignature="4NqsQphzQknQNe8xpB6rC7be08yb7JJFDWoYTBH33jy3vFWqB3VsHkp054iyFTGbjgtkXjMSSdcRkQqna4YRBw==" />
+        </item>
+        <item>
             <title>1.4.0</title>
             <pubDate>Wed, 02 Dec 2026 11:52:05 +0000</pubDate>
             <sparkle:version>37</sparkle:version>
