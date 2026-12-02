@@ -93,10 +93,15 @@ public enum StreamEvent: Equatable {
     /// A running count for a subagent, sent every so often.
     case agentProgress(AgentProgress)
     /// A subagent finished (or failed, or was stopped).
-    case agentFinished(toolUseID: String, status: String, summary: String,
+    case agentFinished(taskID: String, toolUseID: String, status: String, summary: String,
                        progress: AgentProgress?)
-    /// How many agents are running in the background right now.
-    case backgroundTasks(count: Int)
+    /// An agent or a shell command started as a task of its own.
+    case taskStarted(TaskInfo)
+    /// A task changed: it ended (`completed`, `failed`, `killed`) or moved to
+    /// the background.
+    case taskUpdated(id: String, status: String?, background: Bool?)
+    /// Every task running in the background right now.
+    case backgroundTasks([TaskInfo])
     case other(type: String, subtype: String?)
 
     public enum ParseError: Error { case notJSON, notAnObject, noType }
@@ -133,13 +138,28 @@ public enum StreamEvent: Equatable {
             case "task_progress":
                 if let p = AgentProgress(o) { return .agentProgress(p) }
             case "task_notification":
-                if let id = o["tool_use_id"] as? String, !id.isEmpty {
-                    return .agentFinished(toolUseID: id, status: o["status"] as? String ?? "",
+                if let task = o["task_id"] as? String {
+                    return .agentFinished(taskID: task,
+                                          toolUseID: o["tool_use_id"] as? String ?? "",
+                                          status: o["status"] as? String ?? "",
                                           summary: o["summary"] as? String ?? "",
                                           progress: AgentProgress(o))
                 }
+            case "task_started":
+                if let t = TaskInfo(o) { return .taskStarted(t) }
+            case "task_updated":
+                if let id = o["task_id"] as? String {
+                    let patch = o["patch"] as? [String: Any] ?? [:]
+                    return .taskUpdated(id: id, status: patch["status"] as? String,
+                                        background: patch["is_backgrounded"] as? Bool)
+                }
             case "background_tasks_changed":
-                return .backgroundTasks(count: (o["tasks"] as? [Any])?.count ?? 0)
+                let list = o["tasks"] as? [[String: Any]] ?? []
+                return .backgroundTasks(list.compactMap { t in
+                    var t = t
+                    t["is_backgrounded"] = true
+                    return TaskInfo(t)
+                })
             default:
                 break
             }
@@ -286,6 +306,7 @@ public enum StreamEvent: Equatable {
 
 /// Counters for a subagent, from `task_progress` and `task_notification`.
 public struct AgentProgress: Equatable {
+    public var taskID: String
     public var toolUseID: String
     public var toolUses: Int
     public var tokens: Int
@@ -293,13 +314,38 @@ public struct AgentProgress: Equatable {
     public var lastTool: String?
 
     init?(_ o: [String: Any]) {
-        guard let id = o["tool_use_id"] as? String, !id.isEmpty else { return nil }
+        let id = o["tool_use_id"] as? String ?? ""
+        taskID = o["task_id"] as? String ?? ""
+        guard !id.isEmpty || !taskID.isEmpty else { return nil }
         let usage = o["usage"] as? [String: Any] ?? [:]
         toolUseID = id
         toolUses = usage["tool_uses"] as? Int ?? 0
         tokens = usage["total_tokens"] as? Int ?? 0
         durationMS = usage["duration_ms"] as? Int ?? 0
         lastTool = o["last_tool_name"] as? String
+    }
+}
+
+/// A task as Claude Code announces it: a subagent or a shell command.
+public struct TaskInfo: Equatable {
+    public var id: String
+    public var toolUseID: String
+    public var isAgent: Bool
+    public var title: String
+    public var type: String
+    public var background: Bool
+    /// The task of the agent that started this one, if an agent did.
+    public var parent: String?
+
+    init?(_ o: [String: Any]) {
+        guard let id = o["task_id"] as? String, !id.isEmpty else { return nil }
+        self.id = id
+        toolUseID = o["tool_use_id"] as? String ?? ""
+        isAgent = (o["task_type"] as? String ?? "").contains("agent")
+        title = o["description"] as? String ?? ""
+        type = o["subagent_type"] as? String ?? ""
+        background = o["is_backgrounded"] as? Bool ?? false
+        parent = o["parent_task_id"] as? String
     }
 }
 

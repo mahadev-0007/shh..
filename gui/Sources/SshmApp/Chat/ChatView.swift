@@ -89,6 +89,7 @@ final class ChatView: ThemedView {
     private let hint = NSTextField(labelWithString: "")
     /// "2 messages queued", above the box while Claude is busy.
     private let queueStrip = NSStackView()
+    private let agentsPanel = AgentsPanel()
     private let queueLabel = NSTextField(labelWithString: "")
     private let sendNow = ChipButton("Send now", symbol: "arrow.up")
     private let unqueue = ChipButton("Cancel", symbol: "xmark")
@@ -267,6 +268,9 @@ final class ChatView: ThemedView {
         hint.translatesAutoresizingMaskIntoConstraints = false
 
         registerForDraggedTypes(ChatAttachments.dragTypes)
+        agentsPanel.onPick = { [weak self] in self?.reveal($0) }
+        agentsPanel.onResize = { [weak self] in self?.contentResized() }
+        addSubview(agentsPanel)
         for v in [header, headerRule, scroll!, empty, debugPane, queueStrip, composer, hint] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
@@ -294,7 +298,10 @@ final class ChatView: ThemedView {
             scroll.topAnchor.constraint(equalTo: headerRule.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: debugPane.topAnchor, constant: -Space.sm),
+            scroll.bottomAnchor.constraint(equalTo: agentsPanel.topAnchor, constant: -Space.sm),
+            agentsPanel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            agentsPanel.widthAnchor.constraint(equalTo: composer.widthAnchor),
+            agentsPanel.bottomAnchor.constraint(equalTo: debugPane.topAnchor, constant: -Space.sm),
 
             doc.widthAnchor.constraint(equalTo: scroll.widthAnchor),
             column.topAnchor.constraint(equalTo: doc.topAnchor, constant: Space.xl),
@@ -319,7 +326,8 @@ final class ChatView: ThemedView {
 
             queueStrip.leadingAnchor.constraint(equalTo: composer.leadingAnchor, constant: 6),
             queueStrip.trailingAnchor.constraint(lessThanOrEqualTo: composer.trailingAnchor),
-            queueStrip.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -6),
+            // above the agents list, which sits directly on the message box
+            queueStrip.bottomAnchor.constraint(equalTo: agentsPanel.topAnchor, constant: -6),
             composer.centerXAnchor.constraint(equalTo: centerXAnchor),
             wellWidth,
             composer.bottomAnchor.constraint(equalTo: hint.topAnchor, constant: -6),
@@ -345,7 +353,8 @@ final class ChatView: ThemedView {
     private func wire() {
         engine.onChanges = { [weak self] in self?.apply($0) }
         engine.onState = { [weak self] _ in self?.stateChanged() }
-        engine.onBackground = { [weak self] _ in self?.stateChanged() }
+        engine.onTasks = { [weak self] in self?.refreshTasks() }
+        refreshTasks()
         engine.onRawLine = { [weak self] direction, line, malformed in
             self?.debug(direction, line, malformed: malformed)
         }
@@ -408,6 +417,47 @@ final class ChatView: ThemedView {
         return true
     }
 
+    /// "2 agents, 1 command in the background", or nil when nothing is.
+    private func backgroundSummary() -> String? {
+        let running = engine.transcript.tasks.filter { $0.status == .running }
+        let agents = running.filter { $0.kind == .agent }.count
+        let commands = running.count - agents
+        var parts: [String] = []
+        if agents > 0 { parts.append("\(agents) agent\(agents == 1 ? "" : "s")") }
+        if commands > 0 { parts.append("\(commands) command\(commands == 1 ? "" : "s")") }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ") + " in the background"
+    }
+
+    /// The list of agents above the message box, and the status that counts them.
+    private func refreshTasks() {
+        agentsPanel.set(engine.transcript.tasks)
+        if engine.state == .ready {
+            if let busy = backgroundSummary() {
+                statusDot.set(.connecting); statusLabel.stringValue = busy
+            } else {
+                statusDot.set(.online); statusLabel.stringValue = "Connected"
+            }
+        }
+    }
+
+    /// Bring an agent's card into view.
+    private func reveal(_ task: RunningTask) {
+        let items = engine.transcript.items
+        let i = items.lastIndex { $0.id == task.toolUseID } ?? items.lastIndex {
+            if case .tool(let c) = $0 {
+                return c.agent?.steps.contains { $0.id == task.toolUseID } == true
+            }
+            return false
+        }
+        guard let i, i < rows.count else { NSSound.beep(); return }
+        let row = rows[i]
+        pinned = false
+        let frame = row.convert(row.bounds, to: doc)
+        let y = max(0, min(frame.minY - 40, doc.frame.height - scroll.contentView.bounds.height))
+        Motion.scroll(scroll, to: NSPoint(x: 0, y: y), animated: true) {}
+        Motion.pop(row, scale: 0.985)
+    }
+
     private func stateChanged() {
         let state = engine.state
         let working = state == .working
@@ -422,11 +472,9 @@ final class ChatView: ThemedView {
             statusDot.set(.idle); statusLabel.stringValue = "Not running"
         case .ready:
             // the turn is over, but agents it started may still be going
-            let n = engine.transcript.backgroundAgents
-            if n > 0 {
+            if let busy = backgroundSummary() {
                 statusDot.set(.connecting)
-                statusLabel.stringValue = n == 1 ? "1 agent in the background"
-                                                 : "\(n) agents in the background"
+                statusLabel.stringValue = busy
             } else {
                 statusDot.set(.online); statusLabel.stringValue = "Connected"
             }

@@ -27,6 +27,34 @@ public struct ToolCard: Equatable {
     }
 }
 
+/// An agent or background command, for the list of who is working.
+public struct RunningTask: Equatable {
+    public enum Kind { case agent, command }
+    public enum Status { case running, completed, failed, stopped }
+    public var id: String
+    /// The tool call that started it; its card in the conversation, if it has one.
+    public var toolUseID: String
+    public var kind: Kind
+    public var title: String
+    public var type: String
+    public var background: Bool
+    public var parent: String?
+    public var status: Status = .running
+    public var lastTool: String?
+    public var toolUses = 0
+    public var tokens = 0
+    public var durationMS = 0
+    public var summary = ""
+
+    init(_ t: TaskInfo) {
+        id = t.id; toolUseID = t.toolUseID; kind = t.isAgent ? .agent : .command
+        title = t.title; type = t.type; background = t.background; parent = t.parent
+    }
+
+    /// Worth a line in the list: every agent, and commands left running.
+    public var isListed: Bool { kind == .agent || background }
+}
+
 /// One tool a subagent used.
 public struct AgentStep: Equatable {
     public var id: String
@@ -171,8 +199,12 @@ public struct Transcript {
     public private(set) var model: String?
     /// True between a message going out and its result coming back.
     public private(set) var turnActive = false
-    /// Agents running in the background, as Claude Code last reported.
-    public private(set) var backgroundAgents = 0
+    /// Every task Claude Code has announced and not yet been cleared.
+    private var allTasks: [RunningTask] = []
+    /// Goes up whenever `tasks` may have changed.
+    public private(set) var tasksVersion = 0
+    /// Agents and background commands, oldest first.
+    public var tasks: [RunningTask] { allTasks.filter(\.isListed) }
     /// Tools refused by the permission settings in the last turn.
     public private(set) var lastDeniedTools: [String] = []
 
@@ -201,6 +233,11 @@ public struct Transcript {
         turnActive = true
         interrupted = false
         lastDeniedTools = []
+        // a new request starts a clean list, unless something is still going
+        if !allTasks.contains(where: { $0.status == .running && $0.isListed }), !allTasks.isEmpty {
+            allTasks = []
+            tasksVersion += 1
+        }
         return append(.user(id: nextID("u"), text: text))
     }
 
@@ -240,6 +277,18 @@ public struct Transcript {
         return [.updated(i)]
     }
 
+    private mutating func updateTask(_ id: String, _ body: (inout RunningTask) -> Void) {
+        guard !id.isEmpty, let i = allTasks.firstIndex(where: { $0.id == id }) else { return }
+        let before = allTasks[i]
+        body(&allTasks[i])
+        if allTasks[i] != before { tasksVersion += 1 }
+    }
+
+    /// Ordinary commands are not listed; forget them once they end.
+    private mutating func dropUnlistedFinished() {
+        allTasks.removeAll { !$0.isListed && $0.status != .running }
+    }
+
     private mutating func finishBackgroundAgents() -> [Change] {
         var changes: [Change] = []
         for i in items.indices {
@@ -262,7 +311,11 @@ public struct Transcript {
     /// The turn is over without a result line: the process died or was stopped.
     public mutating func endTurn() -> [Change] {
         turnActive = false
-        backgroundAgents = 0
+        // Claude Code itself is gone, and its agents with it
+        for i in allTasks.indices where allTasks[i].status == .running {
+            allTasks[i].status = .stopped
+        }
+        tasksVersion += 1
         return finishStreaming() + failRunningTools(as: .failed) + expirePrompts()
             + finishBackgroundAgents()
     }
@@ -462,9 +515,52 @@ public struct Transcript {
             }
 
         case .agentProgress(let p):
+            updateTask(p.taskID) {
+                $0.toolUses = max($0.toolUses, p.toolUses)
+                $0.tokens = max($0.tokens, p.tokens)
+                $0.durationMS = max($0.durationMS, p.durationMS)
+                if let tool = p.lastTool { $0.lastTool = tool }
+            }
             return updateAgent(p.toolUseID) { $0.take(p) }
 
-        case .agentFinished(let id, let status, let summary, let progress):
+        case .taskStarted(let info):
+            guard !allTasks.contains(where: { $0.id == info.id }) else { return [] }
+            allTasks.append(RunningTask(info))
+            // a long chat runs hundreds of commands; keep what is still of use
+            if allTasks.count > 300, let old = allTasks.firstIndex(where: { $0.status != .running }) {
+                allTasks.remove(at: old)
+            }
+            tasksVersion += 1
+            return []
+
+        case .taskUpdated(let id, let status, let background):
+            updateTask(id) {
+                if let background { $0.background = background }
+                switch status {
+                case "completed": $0.status = .completed
+                case "failed": $0.status = .failed
+                case "killed", "stopped": $0.status = .stopped
+                default: break
+                }
+            }
+            dropUnlistedFinished()
+            return []
+
+        case .agentFinished(let task, let id, let status, let summary, let progress):
+            updateTask(task) {
+                if let p = progress {
+                    $0.toolUses = max($0.toolUses, p.toolUses)
+                    $0.tokens = max($0.tokens, p.tokens)
+                    $0.durationMS = max($0.durationMS, p.durationMS)
+                }
+                // an earlier "killed" says more than the notification's "stopped"
+                if $0.status == .running {
+                    $0.status = status == "completed" ? .completed
+                              : (status == "failed" ? .failed : .stopped)
+                }
+                $0.summary = summary
+            }
+            dropUnlistedFinished()
             return updateAgent(id) { run in
                 if let progress { run.take(progress) }
                 run.finished = true
@@ -475,10 +571,19 @@ public struct Transcript {
                 }
             }
 
-        case .backgroundTasks(let count):
-            backgroundAgents = count
-            // none left: any background agent still shown as going has ended
-            return count == 0 ? finishBackgroundAgents() : []
+        case .backgroundTasks(let list):
+            // the full list of what is still going in the background: anything
+            // of ours missing from it has ended, anything new to us is added
+            let ids = Set(list.map(\.id))
+            for i in allTasks.indices where allTasks[i].background
+                && allTasks[i].status == .running && !ids.contains(allTasks[i].id) {
+                allTasks[i].status = .completed
+            }
+            for info in list where !allTasks.contains(where: { $0.id == info.id }) {
+                allTasks.append(RunningTask(info))
+            }
+            tasksVersion += 1
+            return list.isEmpty ? finishBackgroundAgents() : []
 
         case .thinkingStart, .toolBlockStart, .controlResponse, .nested, .other:
             return []

@@ -206,8 +206,8 @@ public final class ChatEngine {
     public var onTurnEnd: ((Bool) -> Void)?
     /// The same moment, for the chat's owner (onTurnEnd is free for callers).
     public var onTurnDone: ((Bool) -> Void)?
-    /// The number of agents running in the background changed.
-    public var onBackground: ((Int) -> Void)?
+    /// The list of agents and background commands changed.
+    public var onTasks: (() -> Void)?
     /// Called for each line read from the transport, after it is applied.
     public var onLineConsumed: (() -> Void)?
 
@@ -403,9 +403,8 @@ public final class ChatEngine {
             state = .working
         }
         let before = transcript.sessionID
-        let background = transcript.backgroundAgents
         let changes = transcript.apply(event)
-        if transcript.backgroundAgents != background { onBackground?(transcript.backgroundAgents) }
+        reportTasks()
         if let sid = transcript.sessionID, sid != before || sid != knownSessionID {
             knownSessionID = sid
             onSessionID?(sid)
@@ -466,7 +465,15 @@ public final class ChatEngine {
         onRawLine?(direction, line, false)
     }
 
+    private var reportedTasks = 0
+    private func reportTasks() {
+        guard transcript.tasksVersion != reportedTasks else { return }
+        reportedTasks = transcript.tasksVersion
+        onTasks?()
+    }
+
     private func emit(_ changes: [Transcript.Change]) {
+        reportTasks()
         if !changes.isEmpty { onChanges?(changes) }
     }
 

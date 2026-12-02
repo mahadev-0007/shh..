@@ -116,20 +116,30 @@ final class ChatCoreTests: XCTestCase {
         try feed(#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"bg1","name":"Agent","input":{"subagent_type":"general-purpose","description":"Audit logs","prompt":"p","run_in_background":true}}]}}"#)
         // the tool call returns at once; the agent has only been launched
         try feed(#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"bg1","content":"Launched."}]}}"#)
-        try feed(#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"t1"}]}"#)
+        try feed(#"{"type":"system","subtype":"task_started","task_id":"t1","tool_use_id":"bg1","description":"Audit logs","subagent_type":"general-purpose","is_backgrounded":true,"task_type":"local_agent"}"#)
+        // an ordinary command is a task too, but not one worth listing
+        try feed(#"{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"x","description":"ls","is_backgrounded":false,"task_type":"local_bash"}"#)
+        try feed(#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"t1","task_type":"local_agent","subagent_type":"general-purpose","description":"Audit logs"}]}"#)
+        try feed(#"{"type":"system","subtype":"task_progress","task_id":"t1","tool_use_id":"bg1","usage":{"total_tokens":500,"tool_uses":2,"duration_ms":9000},"last_tool_name":"Grep"}"#)
         try feed(#"{"type":"result","subtype":"success","is_error":false,"result":"Started.","session_id":"s"}"#)
         guard case .tool(let launched) = t.items[1] else { return XCTFail() }
         XCTAssertEqual(launched.status, .done)
         XCTAssertTrue(launched.isBusy, "a launched background agent is still working")
-        XCTAssertEqual(t.backgroundAgents, 1)
+        XCTAssertEqual(t.tasks.map(\.title), ["Audit logs"])
+        XCTAssertEqual(t.tasks[0].status, .running)
+        XCTAssertEqual(t.tasks[0].lastTool, "Grep")
 
-        try feed(#"{"type":"system","subtype":"task_notification","tool_use_id":"bg1","status":"completed","summary":"Nothing unusual.","usage":{"total_tokens":900,"tool_uses":4,"duration_ms":61000}}"#)
+        try feed(#"{"type":"system","subtype":"task_notification","task_id":"t1","tool_use_id":"bg1","status":"completed","summary":"Nothing unusual.","usage":{"total_tokens":900,"tool_uses":4,"duration_ms":61000}}"#)
         try feed(#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#)
         guard case .tool(let done) = t.items[1] else { return XCTFail() }
         XCTAssertFalse(done.isBusy)
         XCTAssertEqual(done.agent?.report, "Nothing unusual.")
         XCTAssertEqual(done.agent?.toolUses, 4)
-        XCTAssertEqual(t.backgroundAgents, 0)
+        XCTAssertEqual(t.tasks.map(\.status), [.completed])
+        XCTAssertEqual(t.tasks[0].toolUses, 4)
+        // the next request starts a clean list
+        t.addUser("thanks")
+        XCTAssertTrue(t.tasks.isEmpty)
     }
 
     func testSubagentEventsStayOutOfTheList() throws {
