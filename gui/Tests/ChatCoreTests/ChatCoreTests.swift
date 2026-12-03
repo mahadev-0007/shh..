@@ -109,6 +109,46 @@ final class ChatCoreTests: XCTestCase {
         XCTAssertEqual(done.result, "settings.py")
     }
 
+    func testSlashCommandsLeaveSomethingOnScreen() throws {
+        var t = Transcript()
+        func feed(_ line: String) throws { _ = t.apply(try StreamEvent.parse(line)) }
+        func notices() -> [String] {
+            t.items.compactMap { if case .notice(_, let s, _) = $0 { return s } else { return nil } }
+        }
+        t.addUser("/clear")
+        try feed(#"{"type":"conversation_reset","new_conversation_id":"c2","trigger":"clear"}"#)
+        try feed(#"{"type":"system","subtype":"init","session_id":"s2","model":"m","tools":[]}"#)
+        try feed(#"{"type":"result","subtype":"success","is_error":false,"result":"","session_id":"s2"}"#)
+        XCTAssertEqual(t.sessionID, "s2")
+        XCTAssertEqual(notices().count, 1)
+        XCTAssertTrue(notices()[0].hasPrefix("Conversation cleared"))
+
+        t.addUser("/compact")
+        try feed(#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":45210,"post_tokens":17100}}"#)
+        try feed(#"{"type":"user","message":{"role":"user","content":"<local-command-stdout>Compacted </local-command-stdout>"}}"#)
+        try feed(#"{"type":"result","subtype":"success","is_error":false,"result":"","session_id":"s2"}"#)
+        XCTAssertEqual(notices().last, "Conversation compacted: 45k → 17k tokens.")
+
+        // a command whose only answer is the result line
+        t.addUser("/cost")
+        let before = t.items.count
+        try feed(#"{"type":"result","subtype":"success","is_error":false,"result":"<local-command-stdout>Total cost: $0.12</local-command-stdout>","session_id":"s2"}"#)
+        XCTAssertEqual(t.items.count, before + 1)
+        guard case .assistant(_, let text, _) = t.items[before] else { return XCTFail() }
+        XCTAssertEqual(text, "Total cost: $0.12")
+
+        // an ordinary answer is not shown twice
+        t.addUser("hi")
+        try feed(#"{"type":"assistant","message":{"id":"m9","content":[{"type":"text","text":"Hello."}]}}"#)
+        let count = t.items.count
+        try feed(#"{"type":"result","subtype":"success","is_error":false,"result":"Hello.","session_id":"s2"}"#)
+        XCTAssertEqual(t.items.count, count)
+
+        t.addUser("/rc")
+        try feed(#"{"type":"assistant","message":{"id":"m10","model":"<synthetic>","content":[{"type":"text","text":"/rc isn't available in this environment."}]}}"#)
+        XCTAssertTrue(notices().last?.contains("Open Terminal") == true)
+    }
+
     func testBackgroundAgentStaysBusyUntilItReports() throws {
         var t = Transcript()
         t.addUser("check both")

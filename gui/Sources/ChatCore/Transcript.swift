@@ -210,6 +210,9 @@ public struct Transcript {
 
     private var currentMessageID = ""
     private var interrupted = false
+    /// Whether this turn has put anything on screen yet. A slash command can
+    /// answer with nothing but the text of its result line.
+    private var turnSpoke = false
     /// Streaming text items by "<message id>:<block index>".
     private var streaming: [String: Int] = [:]
     private var counter = 0
@@ -222,6 +225,7 @@ public struct Transcript {
     }
 
     private mutating func append(_ item: ChatItem) -> Change {
+        if case .user = item { turnSpoke = false } else { turnSpoke = true }
         items.append(item)
         return .appended(items.count - 1)
     }
@@ -305,6 +309,7 @@ public struct Transcript {
     /// reports back.
     public mutating func beginTurn() {
         turnActive = true
+        turnSpoke = false
         interrupted = false
     }
 
@@ -406,6 +411,7 @@ public struct Transcript {
                         changes.append(append(.assistant(id: nextID("a"), text: full,
                                                          streaming: false)))
                     }
+                    if let hint = Self.terminalOnlyHint(full) { changes.append(addNotice(hint)) }
                 case .toolUse(let id, let name, let input):
                     guard !items.contains(where: { $0.id == id }) else { continue }
                     let agent = AgentRun(name: name, input: input)
@@ -475,8 +481,26 @@ public struct Transcript {
             } else if r.isError {
                 let text = r.text.isEmpty ? Self.describe(subtype: r.subtype) : r.text
                 changes.append(addNotice(text, isError: true))
+            } else if !turnSpoke {
+                // a command such as /cost answers only here
+                let text = Self.commandOutput(r.text)
+                if !text.isEmpty {
+                    changes.append(append(.assistant(id: nextID("a"), text: text, streaming: false)))
+                }
             }
             return changes
+
+        case .conversationReset:
+            if !allTasks.isEmpty { allTasks = []; tasksVersion += 1 }
+            return finishBackgroundAgents()
+                + [addNotice("Conversation cleared. Claude starts fresh from here and no longer remembers what is above.")]
+
+        case .compacted(let before, let after):
+            var text = "Conversation compacted."
+            if let before, let after, before > 0 {
+                text = "Conversation compacted: \(Self.tokens(before)) → \(Self.tokens(after)) tokens."
+            }
+            return [addNotice(text)]
 
         case .interrupted:
             interrupted = true
@@ -588,6 +612,29 @@ public struct Transcript {
         case .thinkingStart, .toolBlockStart, .controlResponse, .nested, .other:
             return []
         }
+    }
+
+    private static func tokens(_ n: Int) -> String {
+        n >= 1000 ? "\(Int((Double(n) / 1000).rounded()))k" : "\(n)"
+    }
+
+    /// The text of a result line, without the tags Claude Code wraps local
+    /// command output in.
+    static func commandOutput(_ text: String) -> String {
+        var t = text
+        for tag in ["local-command-stdout", "local-command-stderr"] {
+            t = t.replacingOccurrences(of: "<\(tag)>", with: "")
+                 .replacingOccurrences(of: "</\(tag)>", with: "")
+        }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Claude Code's answer to a command that needs its own full-screen
+    /// interface, which a chat doesn't have.
+    static func terminalOnlyHint(_ text: String) -> String? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.hasPrefix("/"), t.hasSuffix("isn't available in this environment.") else { return nil }
+        return "This command only works in Claude Code's own terminal screen. Open Terminal and run claude there to use it."
     }
 
     private mutating func finishStreaming() -> [Change] {

@@ -102,6 +102,10 @@ public enum StreamEvent: Equatable {
     case taskUpdated(id: String, status: String?, background: Bool?)
     /// Every task running in the background right now.
     case backgroundTasks([TaskInfo])
+    /// `/clear`: Claude Code dropped the conversation and started a new one.
+    case conversationReset
+    /// `/compact` (or an automatic one): the conversation was summarised.
+    case compacted(before: Int?, after: Int?)
     case other(type: String, subtype: String?)
 
     public enum ParseError: Error { case notJSON, notAnObject, noType }
@@ -153,6 +157,9 @@ public enum StreamEvent: Equatable {
                     return .taskUpdated(id: id, status: patch["status"] as? String,
                                         background: patch["is_backgrounded"] as? Bool)
                 }
+            case "compact_boundary":
+                let m = o["compact_metadata"] as? [String: Any] ?? [:]
+                return .compacted(before: m["pre_tokens"] as? Int, after: m["post_tokens"] as? Int)
             case "background_tasks_changed":
                 let list = o["tasks"] as? [[String: Any]] ?? []
                 return .backgroundTasks(list.compactMap { t in
@@ -265,6 +272,9 @@ public enum StreamEvent: Equatable {
                 requestID: id, toolName: tool, toolUseID: r["tool_use_id"] as? String,
                 input: JSONValue(any: r["input"] ?? [String: Any]()),
                 rule: rule.map(JSONValue.init(any:))))
+
+        case "conversation_reset":
+            return .conversationReset
 
         case "control_cancel_request":
             return .promptCancelled(requestID: o["request_id"] as? String ?? "")
