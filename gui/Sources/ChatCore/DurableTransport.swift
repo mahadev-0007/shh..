@@ -70,7 +70,7 @@ public final class DurableTransport: ChatTransport {
         return "\(ClaudeCommand.pathFallback); cd -- \(ShellQuote.path(launch.projectDir)) || exit 97; "
             + "k=$(cat \(d)/start 2>/dev/null || echo 1); "
             + "tail -n \"+$k\" -f \(d)/in.jsonl | { "
-            + "\(ClaudeCommand.claudeArgs(launch)) >> \(d)/out.jsonl 2>> \(d)/err.log; "
+            + "\(ClaudeCommand.claudeArgs(launch)) >> \(d)/out.jsonl 2> \(d)/err.log; "
             + "printf '{\"type\":\"shh_exit\",\"code\":%s}\\n' \"$?\" >> \(d)/out.jsonl; "
             + "tmux kill-session -t '=sc-\(chatID)' 2>/dev/null; }"
     }

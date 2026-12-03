@@ -521,6 +521,8 @@ final class ChatController {
         shells.keys.forEach(stopShell)
         shells.removeAll()
         engine.shutdown(endRemote: endRemote || !durable)
+        // a chat's view stays in the window while it is open
+        view.removeFromSuperview()
     }
 }
 

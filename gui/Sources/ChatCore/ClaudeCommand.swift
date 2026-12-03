@@ -23,11 +23,12 @@ public enum ShellQuote {
 /// What Claude may do without asking. Anything a preset doesn't cover comes to
 /// the app as an Allow / Deny request, except under Read-only, which refuses.
 public enum PermissionPreset: String, Codable, CaseIterable {
-    case acceptEdits, ask, plan, readOnly, fullTrust
+    case acceptEdits, auto, ask, plan, readOnly, fullTrust
 
     public var label: String {
         switch self {
         case .acceptEdits: return "Ask-free edits"
+        case .auto: return "Auto"
         case .ask: return "Ask every time"
         case .plan: return "Plan first"
         case .readOnly: return "Read-only"
@@ -38,6 +39,7 @@ public enum PermissionPreset: String, Codable, CaseIterable {
     public var detail: String {
         switch self {
         case .acceptEdits: return "Edits files and runs safe commands unasked; asks before anything else."
+        case .auto: return "Claude Code's auto mode: it judges each action itself, runs what is safe without asking and holds back what looks risky."
         case .ask: return "Asks before every edit and every command."
         case .plan: return "Researches and writes a plan for you to approve before changing anything."
         case .readOnly: return "Reads and searches only. Edits and commands are refused."
@@ -61,7 +63,8 @@ public enum PermissionPreset: String, Codable, CaseIterable {
     public var wider: PermissionPreset? {
         switch self {
         case .readOnly, .ask, .plan: return .acceptEdits
-        case .acceptEdits: return .fullTrust
+        case .acceptEdits: return .auto
+        case .auto: return .fullTrust
         case .fullTrust: return nil
         }
     }
@@ -112,6 +115,9 @@ public enum ClaudeCommand {
         case .acceptEdits:
             parts += ["--permission-mode", "acceptEdits"]
             allowed = PermissionPreset.safeBash + [PermissionPreset.readUploads] + allowed
+        case .auto:
+            parts += ["--permission-mode", "auto"]
+            allowed = [PermissionPreset.readUploads] + allowed
         case .ask:
             break
         case .plan:

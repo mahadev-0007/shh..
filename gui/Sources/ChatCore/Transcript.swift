@@ -242,6 +242,9 @@ public struct Transcript {
             allTasks = []
             tasksVersion += 1
         }
+        // Shift-Return used to put U+2028 in messages; old logs still hold it
+        let text = text.replacingOccurrences(of: "\u{2028}", with: "\n")
+                       .replacingOccurrences(of: "\u{2029}", with: "\n")
         return append(.user(id: nextID("u"), text: text))
     }
 
@@ -690,8 +693,10 @@ public enum ToolSummary {
     }
 
     private static func oneLine(_ s: String) -> String {
-        let first = s.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-        let more = s.contains("\n") ? " …" : ""
-        return (first.count > 160 ? String(first.prefix(160)) + "…" : first) + more
+        // only the start matters, and the whole can be a file's worth of text
+        let head = s.prefix(600).drop(while: \.isNewline)
+        let first = head.prefix(while: { !$0.isNewline })
+        let more = s.utf8.contains(0x0A) ? " …" : ""
+        return (first.count > 160 ? String(first.prefix(160)) + "…" : String(first)) + more
     }
 }

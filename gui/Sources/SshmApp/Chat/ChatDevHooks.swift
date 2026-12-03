@@ -82,6 +82,19 @@ enum ChatDev {
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: body)
         }
 
+        /// How long the window is stuck: the work itself, then the layout
+        /// and drawing that follow it.
+        func timed(_ label: String, _ body: () -> Void) {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            body()
+            let t1 = CFAbsoluteTimeGetCurrent()
+            DispatchQueue.main.async { DispatchQueue.main.async {
+                let t2 = CFAbsoluteTimeGetCurrent()
+                print(String(format: "timing: %@ sync %.0f ms, then %.0f ms", label,
+                             (t1 - t0) * 1000, (t2 - t1) * 1000))
+            } }
+        }
+
         var stopAfter: Double?
         func next() {
             guard let c = chat else { exit(3) }
@@ -96,11 +109,13 @@ enum ChatDev {
                 after(Double(step.dropFirst(6)) ?? 1) { snap("wait"); next() }
             } else if step.hasPrefix("@up=") {
                 // scroll the conversation up from the bottom by that many points
+                // the conversation is the tallest scroll view in the chat
+                func all(_ v: NSView) -> [NSScrollView] {
+                    (v as? NSScrollView).map { [$0] } ?? v.subviews.flatMap(all)
+                }
                 func find(_ v: NSView) -> NSScrollView? {
-                    if let s = v as? NSScrollView, s.documentView?.isFlipped == true,
-                       s.frame.height > 200 { return s }
-                    for sub in v.subviews { if let s = find(sub) { return s } }
-                    return nil
+                    all(v).filter { !$0.isHiddenOrHasHiddenAncestor }
+                        .max { $0.frame.height < $1.frame.height }
                 }
                 if let s = find(c.view), let doc = s.documentView {
                     let y = max(0, doc.frame.height - s.contentView.bounds.height
@@ -131,9 +146,28 @@ enum ChatDev {
             } else if step == "@debug" {
                 c.view.perform(Selector(("toggleDebugForTesting")))
                 after(0.6) { snap("debug"); next() }
+            } else if step == "@earlier" {
+                func find(_ v: NSView) -> SoftButton? {
+                    if let b = v as? SoftButton, b.title.hasPrefix("Show "), !b.isHidden { return b }
+                    for sub in v.subviews { if let b = find(sub) { return b } }
+                    return nil
+                }
+                if let b = find(c.view) { timed("earlier") { b.onClick?() } }
+                after(1.0) { snap("earlier"); next() }
             } else if step == "@home" {
-                ChatManager.shared.select(nil)
+                timed("home") { ChatManager.shared.select(nil) }
                 after(0.8) { snap("home"); next() }
+            } else if step.hasPrefix("@pick=") {
+                // open the Nth chat in the list, newest first
+                let all = ChatManager.shared.store.chats
+                let arg = String(step.dropFirst(6))
+                // a number, or the start of a chat's title
+                let n = Int(arg) ?? all.firstIndex { $0.title.hasPrefix(arg) } ?? all.count
+                guard n < all.count else { next(); return }
+                timed("pick \(n) \(all[n].title.prefix(24))") {
+                    openChat(ChatManager.shared.controller(for: all[n]))
+                }
+                after(1.2) { snap("pick"); next() }
             } else if step == "@resume" {
                 let id = c.record.id
                 ChatManager.shared.close(id: id)

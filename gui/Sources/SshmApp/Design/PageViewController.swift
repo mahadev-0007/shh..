@@ -141,13 +141,22 @@ class PageViewController: NSViewController {
 
     /// Hand the whole page to one view, or pass nil to go back to the normal
     /// header-plus-scroll layout.
-    func setFullBleed(_ view: NSView?) {
+    ///
+    /// With `keep`, a view shown before stays in the window, hidden, instead
+    /// of being taken out. Putting a long conversation back in costs a full
+    /// layout of every row in it, which is a visible stall on each switch.
+    func setFullBleed(_ view: NSView?, keep: Bool = false) {
         // Already showing it: leave it be. Pulling a terminal host out of the
         // window and putting it back makes every terminal in it re-measure,
         // and this runs on each session status change.
-        if let view, view.superview === fullBleed, fullBleed.subviews.count == 1,
-           !fullBleed.isHidden { return }
-        fullBleed.subviews.forEach { $0.removeFromSuperview() }
+        let others = fullBleed.subviews.filter { $0 !== view }
+        if let view, view.superview === fullBleed, !view.isHidden, !fullBleed.isHidden,
+           others.allSatisfy(\.isHidden) { return }
+        if keep {
+            others.forEach { $0.isHidden = true }
+        } else {
+            others.forEach { $0.removeFromSuperview() }
+        }
         guard let view else {
             fullBleed.isHidden = true
             header.isHidden = false
@@ -157,6 +166,8 @@ class PageViewController: NSViewController {
         header.isHidden = true
         scrollView.isHidden = true
         fullBleed.isHidden = false
+        view.isHidden = false
+        guard view.superview !== fullBleed else { return }
         view.translatesAutoresizingMaskIntoConstraints = false
         fullBleed.addSubview(view)
         NSLayoutConstraint.activate([

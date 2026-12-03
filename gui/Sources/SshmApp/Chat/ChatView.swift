@@ -14,6 +14,10 @@ final class ChatInputTextView: NSTextView {
         switch event.keyCode {
         case 36 where plain, 76 where plain:
             onSubmit?()
+        case 36 where !hasMarkedText(), 76 where !hasMarkedText():
+            // Shift-Return (or Option-Return): a real newline. The system's
+            // own line break is U+2028, which a message can't be drawn with.
+            insertText("\n", replacementRange: selectedRange())
         case 126 where plain:
             if onHistory?(-1) != true { super.keyDown(with: event) }
         case 125 where plain:
@@ -78,6 +82,11 @@ final class ChatView: ThemedView {
     private let doc = FlippedView()
     private var scroll: NSScrollView!
     private var rows: [ChatRow] = []
+    /// The message `rows[0]` shows. A long conversation opens with its latest
+    /// messages only: building and laying out hundreds of rows takes seconds.
+    private var firstShown = 0
+    private static let openWith = 50, loadMore = 100, keepAtMost = 160
+    private let earlier = SoftButton("Show earlier messages", symbol: "chevron.up", style: .quiet)
     private var pinned = true
     private let empty = NSTextField(labelWithString: "")
     /// Shown under the last message while Claude is working but not writing.
@@ -110,6 +119,11 @@ final class ChatView: ThemedView {
         refreshHeader()
         stateChanged()
         built = true
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        scrollToBottomSoon()
     }
 
     override func viewDidMoveToWindow() {
@@ -175,6 +189,9 @@ final class ChatView: ThemedView {
         column.alignment = .leading
         column.spacing = 14
         column.translatesAutoresizingMaskIntoConstraints = false
+        column.addArrangedSubview(earlier)
+        earlier.isHidden = true
+        earlier.onClick = { [weak self] in self?.showEarlier(Self.loadMore) }
         column.addArrangedSubview(thinking)
         thinking.isHidden = true
         doc.translatesAutoresizingMaskIntoConstraints = false
@@ -449,9 +466,12 @@ final class ChatView: ThemedView {
             }
             return false
         }
-        guard let i, i < rows.count else { NSSound.beep(); return }
-        let row = rows[i]
+        guard let i else { NSSound.beep(); return }
         pinned = false
+        if i < firstShown { showEarlier(firstShown - i) }
+        guard i - firstShown < rows.count else { NSSound.beep(); return }
+        let row = rows[i - firstShown]
+        layoutSubtreeIfNeeded()
         let frame = row.convert(row.bounds, to: doc)
         let y = max(0, min(frame.minY - 40, doc.frame.height - scroll.contentView.bounds.height))
         Motion.scroll(scroll, to: NSPoint(x: 0, y: y), animated: true) {}
@@ -567,8 +587,8 @@ final class ChatView: ThemedView {
     private func add(_ row: ChatRow, animated: Bool = false) {
         row.translatesAutoresizingMaskIntoConstraints = false
         rows.append(row)
-        // the thinking indicator stays last
-        column.insertArrangedSubview(row, at: rows.count - 1)
+        // after the "earlier" button; the thinking indicator stays last
+        column.insertArrangedSubview(row, at: rows.count)
         row.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         if animated && window != nil {
             // your own message pops up from the input bar; everything else rises in
@@ -597,10 +617,56 @@ final class ChatView: ThemedView {
     private func rebuildRows() {
         rows.forEach { column.removeArrangedSubview($0); $0.removeFromSuperview() }
         rows = []
-        engine.transcript.items.forEach { add(makeRow($0)) }
+        let items = engine.transcript.items
+        firstShown = max(0, items.count - Self.openWith)
+        items[firstShown...].forEach { add(makeRow($0)) }
+        refreshEarlier()
         empty.isHidden = !rows.isEmpty
         pinned = true
         scrollToBottomSoon()
+    }
+
+    /// A session that runs for hours adds rows without end, and every row is
+    /// part of every layout. While the user is at the bottom, the oldest ones
+    /// go back behind "Show earlier messages".
+    private func trimRows() {
+        guard pinned, rows.count > Self.keepAtMost else { return }
+        let drop = rows.count - Self.openWith * 2
+        rows.prefix(drop).forEach { column.removeArrangedSubview($0); $0.removeFromSuperview() }
+        rows.removeFirst(drop)
+        firstShown += drop
+        refreshEarlier()
+    }
+
+    private func refreshEarlier() {
+        earlier.isHidden = firstShown == 0
+        earlier.title = firstShown == 1 ? "Show 1 earlier message"
+                                        : "Show \(firstShown) earlier messages"
+    }
+
+    /// Put rows for older messages above the ones on screen, without moving
+    /// what the user is looking at.
+    private func showEarlier(_ count: Int) {
+        let items = engine.transcript.items
+        let from = max(0, firstShown - count)
+        guard from < firstShown, firstShown <= items.count else { return }
+        layoutSubtreeIfNeeded()
+        let before = doc.frame.height
+        let y = scroll.contentView.bounds.origin.y
+        for (k, item) in items[from..<firstShown].enumerated() {
+            let row = makeRow(item)
+            row.translatesAutoresizingMaskIntoConstraints = false
+            rows.insert(row, at: k)
+            column.insertArrangedSubview(row, at: k + 1)
+            row.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        }
+        firstShown = from
+        refreshEarlier()
+        pinned = false
+        layoutSubtreeIfNeeded()
+        let grown = doc.frame.height - before
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, y + grown)))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     private func apply(_ changes: [Transcript.Change]) {
@@ -608,14 +674,16 @@ final class ChatView: ThemedView {
         for change in changes {
             switch change {
             case .appended(let i):
-                guard i == rows.count, i < items.count else { rebuildRows(); return }
+                guard i - firstShown == rows.count, i < items.count else { rebuildRows(); return }
                 add(makeRow(items[i]), animated: true)
+                trimRows()
                 // your own message always brings the list to the bottom
                 if case .user = items[i] { pinned = true }
                 glide = true
             case .updated(let i):
-                guard i < rows.count, i < items.count else { continue }
-                rows[i].update(items[i])
+                let k = i - firstShown
+                guard k >= 0, k < rows.count, i < items.count else { continue }
+                rows[k].update(items[i])
             }
         }
         if empty.isHidden != !rows.isEmpty {
@@ -663,9 +731,19 @@ final class ChatView: ThemedView {
         }
     }
 
+    private var scrollPending = false
+
+    /// One layout however many changes asked for it. While Claude is working
+    /// they come many times a second, and laying out a long conversation for
+    /// each one keeps the whole app busy.
     private func scrollToBottomSoon() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.pinned else { return }
+        guard !scrollPending else { return }
+        scrollPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+            guard let self else { return }
+            self.scrollPending = false
+            // a chat nobody is looking at catches up when it is shown again
+            guard self.pinned, self.window != nil, !self.isHiddenOrHasHiddenAncestor else { return }
             self.layoutSubtreeIfNeeded()
             // a new message glides into view; streaming text just follows
             self.scrollToBottom(animated: self.glide)

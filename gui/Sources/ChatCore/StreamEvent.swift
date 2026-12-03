@@ -116,6 +116,10 @@ public enum StreamEvent: Equatable {
             throw ParseError.notJSON
         }
         guard let o = any as? [String: Any] else { throw ParseError.notAnObject }
+        return try parse(object: o)
+    }
+
+    private static func parse(object o: [String: Any]) throws -> StreamEvent {
         guard let type = o["type"] as? String else { throw ParseError.noType }
         let subtype = o["subtype"] as? String
 
@@ -293,8 +297,7 @@ public enum StreamEvent: Equatable {
     private static func parse(stripping o: [String: Any]) throws -> StreamEvent {
         var copy = o
         copy["parent_tool_use_id"] = nil
-        let data = try JSONSerialization.data(withJSONObject: copy)
-        return try parse(String(decoding: data, as: UTF8.self))
+        return try parse(object: copy)
     }
 
     /// A tool result's content is a string, or a list of blocks of which the

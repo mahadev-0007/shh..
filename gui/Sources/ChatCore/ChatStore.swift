@@ -160,16 +160,85 @@ public final class ChatLog {
         handle?.write(Data("\(direction.rawValue) \(line)\n".utf8))
     }
 
-    /// Read the log back as (direction, line) pairs.
-    public func entries() -> [(Direction, String)] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        return String(decoding: data, as: UTF8.self)
-            .split(separator: "\n", omittingEmptySubsequences: true)
-            .compactMap { raw in
-                guard raw.count >= 2, let d = Direction(rawValue: String(raw.prefix(1)))
-                else { return nil }
-                return (d, String(raw.dropFirst(2)))
+    /// What of a received line is worth keeping, or nil for nothing.
+    ///
+    /// The log is what a reopened chat is rebuilt from, and it is read whole,
+    /// so it holds only what the conversation shows. Stream deltas are left
+    /// out (every block they build also arrives whole), and so is the output
+    /// of the tools a subagent ran, of which only "it worked" is ever shown.
+    /// A long session with agents taking screenshots is otherwise 100 MB.
+    public static func slim(_ line: String) -> String? {
+        if line.hasPrefix("{\"type\":\"stream_event\"") { return nil }
+        guard line.utf8.count > 4096, line.hasPrefix("{\"type\":\"user\""),
+              let data = line.data(using: .utf8),
+              var o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              var message = o["message"] as? [String: Any],
+              var content = message["content"] as? [[String: Any]] else { return line }
+        let nested = !((o["parent_tool_use_id"] as? String) ?? "").isEmpty
+        for i in content.indices where content[i]["type"] as? String == "tool_result" {
+            if nested {
+                content[i]["content"] = ""
+            } else if let blocks = content[i]["content"] as? [[String: Any]] {
+                // pictures are shown as the word "[image]" anyway
+                content[i]["content"] = blocks.map { b -> [String: Any] in
+                    b["type"] as? String == "image" ? ["type": "text", "text": "[image]"] : b
+                }
             }
+        }
+        message["content"] = content
+        o["message"] = message
+        // a second copy of the same output
+        o["tool_use_result"] = nil
+        o["tool_result_meta"] = nil
+        guard let out = try? JSONSerialization.data(withJSONObject: o) else { return line }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// Read the log back as (direction, line) pairs. Lines `slim` would have
+    /// dropped are skipped before they cost anything.
+    public func entries() -> [(Direction, String)] {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return [] }
+        let skip = Array("< {\"type\":\"stream_event\"".utf8)
+        var out: [(Direction, String)] = []
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var start = 0
+            let end = bytes.count
+            while start < end {
+                var nl = start
+                if let p = memchr(bytes.baseAddress! + start, 0x0A, end - start) {
+                    nl = bytes.baseAddress!.distance(to: p.assumingMemoryBound(to: UInt8.self))
+                } else {
+                    nl = end
+                }
+                let n = nl - start
+                defer { start = nl + 1 }
+                guard n >= 2, bytes[start + 1] == 0x20,
+                      let d = Direction(rawValue: String(UnicodeScalar(bytes[start]))) else { continue }
+                if n >= skip.count, memcmp(bytes.baseAddress! + start, skip, skip.count) == 0 { continue }
+                let body = UnsafeBufferPointer(rebasing: bytes[(start + 2)..<nl])
+                out.append((d, String(decoding: body, as: UTF8.self)))
+            }
+        }
+        return out
+    }
+
+    /// Rewrite a log written before lines were slimmed. Returns true if the
+    /// file got smaller.
+    @discardableResult
+    public func compact() -> Bool {
+        guard handle == nil,
+              let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
+              size > 2_000_000 else { return false }
+        var out = Data()
+        out.reserveCapacity(size / 4)
+        for (d, line) in entries() {
+            let kept = d == .received ? Self.slim(line) : line
+            guard let kept else { continue }
+            out.append(Data("\(d.rawValue) \(kept)\n".utf8))
+        }
+        guard out.count < size * 9 / 10 else { return false }
+        return (try? out.write(to: url, options: .atomic)) != nil
     }
 
     /// Rebuild a transcript from the log. Stream deltas are skipped: every
@@ -177,6 +246,7 @@ public final class ChatLog {
     /// - Parameter endTurn: false keeps a turn the log left unfinished open,
     ///   for a chat whose Claude Code may still be running on the server.
     public func replay(endTurn: Bool = true) -> Transcript {
+        compact()
         var t = Transcript()
         for (direction, line) in entries() {
             switch direction {
@@ -186,7 +256,6 @@ public final class ChatLog {
                     t.resolvePrompt(id: a.requestID, status: a.status, answer: a.answer)
                 }
             case .received:
-                if line.hasPrefix("{\"type\":\"stream_event\"") { continue }
                 if let e = try? StreamEvent.parse(line) { _ = t.apply(e) }
             case .shell:
                 if let card = ShellCardCodec.decode(line) { t.addShell(card) }

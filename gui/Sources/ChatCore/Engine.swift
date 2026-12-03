@@ -392,7 +392,8 @@ public final class ChatEngine {
             onRawLine?(.received, line, true)
             return
         }
-        note(.received, line)
+        if let kept = ChatLog.slim(line) { log?.append(.received, kept) }
+        onRawLine?(.received, line, false)
 
         // Claude Code can start a turn by itself, when a background agent
         // reports back; it is a turn like any other
@@ -488,7 +489,14 @@ public final class ChatEngine {
             let detail = stderr.last.map { " (\($0))" } ?? ""
             return "Disconnected from the server\(detail)."
         default:
-            let tail = stderr.suffix(4).joined(separator: "\n")
+            if stderr.contains(where: { $0.contains("cannot be used with root/sudo") }) {
+                return "Full trust can't be used here: this server is logged in as root, and "
+                     + "Claude Code refuses to skip its permission checks for root. "
+                     + "Choose Auto in the permissions menu below instead."
+            }
+            // the same line over and over says nothing more than once
+            var seen = Set<String>()
+            let tail = stderr.suffix(4).filter { seen.insert($0).inserted }.joined(separator: "\n")
             return tail.isEmpty ? "Claude Code exited (code \(code))."
                                 : "Claude Code exited (code \(code)):\n\(tail)"
         }

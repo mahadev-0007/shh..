@@ -329,7 +329,10 @@ final class ChatComposer: ThemedView, NSTextViewDelegate {
     }
 
     private func submit() {
-        let text = input.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = input.string
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
+            .replacingOccurrences(of: "\u{2029}", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return }
         guard onSubmit?(text) == true else { return }
         historyIndex = nil

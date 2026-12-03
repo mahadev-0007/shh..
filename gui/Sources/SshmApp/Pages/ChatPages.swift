@@ -483,10 +483,11 @@ final class ChatRootPageVC: PageViewController, NavigatingPage {
                 draft.refresh()
             }
         }
-        if animated, target.superview == nil || target.superview?.isHidden == true {
+        if animated, target.superview == nil || target.isHidden
+            || target.superview?.isHidden == true {
             Motion.navigate(view, .fade)
         }
-        setFullBleed(target)
+        setFullBleed(target, keep: true)
         DispatchQueue.main.async { [weak self] in
             guard let self, self.view.window != nil else { return }
             if let chat { chat.view.focusInput() } else { self.draft.focusInput() }
