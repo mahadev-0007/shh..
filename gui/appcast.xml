@@ -5,6 +5,38 @@
         <description>Updates for ArkConnect</description>
         <language>en</language>
         <item>
+            <title>1.4.6</title>
+            <pubDate>Thu, 03 Dec 2026 11:04:33 +0000</pubDate>
+            <sparkle:version>56</sparkle:version>
+            <sparkle:shortVersionString>1.4.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+
+Chat no longer freezes or stalls in long sessions.
+
+- **No more freezing while Claude works.** A long conversation was laid out
+  again from top to bottom on every update, many times a second, which could
+  lock up the whole app. Updates are now grouped, chats you aren't looking at
+  wait until you open them, and only recent messages are kept on screen.
+- **Opening and switching chats is fast.** Switching between open chats is
+  instant, and a long chat opens with its latest messages; "Show earlier
+  messages" at the top loads the rest.
+- **Chat history takes far less space.** Screenshots and output from
+  sub-agents' tools are no longer saved, and existing history is trimmed the
+  first time a chat is opened (one 106 MB chat became 13 MB).
+- **Auto permission mode.** Claude Code's auto mode is now in the permissions
+  menu: it judges each action itself and runs what is safe without asking.
+- **Full trust on a root login now explains itself.** Claude Code refuses
+  that combination; the chat says so and suggests Auto, instead of repeating
+  the raw error.
+- **Shift+Return messages show properly.** A message typed with Shift+Return
+  used to appear as an empty bubble.]]></description>
+            <enclosure url="https://github.com/mahadev-0007/shh../releases/download/v1.4.6/shh-1.4.6.zip"
+                       length="6985258"
+                       type="application/octet-stream"
+                       sparkle:edSignature="Q/HJnkeWTr0tIQlcjGxzwtHRxfj0J9xkxhmegg2gkxofE2/ltYp5rUh7gdFb9ytpu5w55tgtkY0qRvw1iKP9Dg==" />
+        </item>
+        <item>
             <title>1.4.5</title>
             <pubDate>Thu, 03 Dec 2026 10:35:23 +0000</pubDate>
             <sparkle:version>52</sparkle:version>
