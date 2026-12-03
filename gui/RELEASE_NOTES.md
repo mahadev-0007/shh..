@@ -1,14 +1,13 @@
-# shh 1.4.4
+# shh 1.4.5
 
-Sub-agents in chat are now shown properly.
+Slash commands in chat now show what they did.
 
-- **An agents list above the message box.** Every agent and background
-  command Claude starts is listed: who is working, who has finished, who
-  failed or was stopped, what each is doing right now, and how many tools,
-  tokens and minutes it has used. Click one to jump to it in the conversation.
-- **Each sub-agent has its own card** in the conversation, with the task it
-  was given, every step it took and the report it sent back.
-- **Background agents are followed until they finish,** and the chat's status
-  says how many agents and commands are still running instead of looking idle.
-- **When a background agent reports back and Claude carries on by itself,**
-  the chat shows it as working, with Stop available, like any other turn.
+- **`/clear` says so.** The conversation is marked as cleared at that point,
+  and Claude starts fresh from there. Before, nothing appeared and it looked
+  like the command had been ignored.
+- **`/compact` reports the result,** with how many tokens the conversation
+  took before and after.
+- **Commands that answer with plain output** now show that output instead of
+  an empty reply.
+- **Commands that need Claude Code's own terminal screen,** such as `/rc`,
+  now say so and point you to the Terminal button.
