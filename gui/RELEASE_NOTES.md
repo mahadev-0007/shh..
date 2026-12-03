@@ -1,13 +1,21 @@
-# shh 1.4.5
+# shh 1.4.6
 
-Slash commands in chat now show what they did.
+Chat no longer freezes or stalls in long sessions.
 
-- **`/clear` says so.** The conversation is marked as cleared at that point,
-  and Claude starts fresh from there. Before, nothing appeared and it looked
-  like the command had been ignored.
-- **`/compact` reports the result,** with how many tokens the conversation
-  took before and after.
-- **Commands that answer with plain output** now show that output instead of
-  an empty reply.
-- **Commands that need Claude Code's own terminal screen,** such as `/rc`,
-  now say so and point you to the Terminal button.
+- **No more freezing while Claude works.** A long conversation was laid out
+  again from top to bottom on every update, many times a second, which could
+  lock up the whole app. Updates are now grouped, chats you aren't looking at
+  wait until you open them, and only recent messages are kept on screen.
+- **Opening and switching chats is fast.** Switching between open chats is
+  instant, and a long chat opens with its latest messages; "Show earlier
+  messages" at the top loads the rest.
+- **Chat history takes far less space.** Screenshots and output from
+  sub-agents' tools are no longer saved, and existing history is trimmed the
+  first time a chat is opened (one 106 MB chat became 13 MB).
+- **Auto permission mode.** Claude Code's auto mode is now in the permissions
+  menu: it judges each action itself and runs what is safe without asking.
+- **Full trust on a root login now explains itself.** Claude Code refuses
+  that combination; the chat says so and suggests Auto, instead of repeating
+  the raw error.
+- **Shift+Return messages show properly.** A message typed with Shift+Return
+  used to appear as an empty bubble.
