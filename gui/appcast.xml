@@ -5,6 +5,30 @@
         <description>Updates for ArkConnect</description>
         <language>en</language>
         <item>
+            <title>1.4.5</title>
+            <pubDate>Thu, 03 Dec 2026 10:35:23 +0000</pubDate>
+            <sparkle:version>52</sparkle:version>
+            <sparkle:shortVersionString>1.4.5</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+
+Slash commands in chat now show what they did.
+
+- **`/clear` says so.** The conversation is marked as cleared at that point,
+  and Claude starts fresh from there. Before, nothing appeared and it looked
+  like the command had been ignored.
+- **`/compact` reports the result,** with how many tokens the conversation
+  took before and after.
+- **Commands that answer with plain output** now show that output instead of
+  an empty reply.
+- **Commands that need Claude Code's own terminal screen,** such as `/rc`,
+  now say so and point you to the Terminal button.]]></description>
+            <enclosure url="https://github.com/mahadev-0007/shh../releases/download/v1.4.5/shh-1.4.5.zip"
+                       length="6966153"
+                       type="application/octet-stream"
+                       sparkle:edSignature="/5RfmWuzWrrNgIHr4234pjOBSKTkKOa1CDp2IdLnj4GoeZEQ68CIdJ15etzSzVSEQwMfUFhyLXXSbde3zDiEDg==" />
+        </item>
+        <item>
             <title>1.4.4</title>
             <pubDate>Wed, 02 Dec 2026 16:37:36 +0000</pubDate>
             <sparkle:version>49</sparkle:version>
