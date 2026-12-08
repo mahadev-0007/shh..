@@ -1,16 +1,11 @@
-# shh 1.4.7
+# shh 1.4.8
 
-Fixes for the chat message box, permissions and models.
+See at a glance which chats are busy.
 
-- **Pasted messages show properly.** A long paste could appear in the chat
-  as an empty dark bubble. Long messages are now drawn in pieces.
-- **The message box scrolls.** Long text, typed or pasted, can be scrolled
-  instead of being cut off.
-- **Paste files and screenshots.** Cmd-V with a copied file or a screenshot
-  on the clipboard attaches it, like dropping it on the box.
-- **New chats start in Auto.** Full trust is no longer carried over to a new
-  chat; choose it again when you want it.
-- **Permission changes apply at once,** even while Claude is working. They
-  used to wait for a restart that didn't always happen.
-- **Models come from Claude Code.** The model menu lists what Claude Code on
-  the server offers, Fable included, and switching takes effect at once.
+- **Working chats show a spinner.** In the chat list, a chat where Claude is
+  working, or still has agents or commands running in the background, shows
+  a spinner and "Working…".
+- **Chats waiting for you stand out.** A chat waiting for a permission or an
+  answer shows an amber dot and "Waiting for your answer".
+- **No more misleading green dots.** A chat that is open but idle no longer
+  has a dot, so only chats that need attention are marked.
