@@ -130,7 +130,10 @@ fi
 # checks in the gap sees an entry pointing at an asset that isn't there yet
 git add appcast.xml VERSION
 git commit -qm "Appcast for $VERSION" || true
-git push -q origin HEAD --tags
+# only this release's tag: pushing every local tag fails on any stale one
+# (a moved v1.4.7, say) and stops the script before the release exists,
+# leaving the appcast pointing at a download that isn't there
+git push -q origin HEAD "v$VERSION"
 
 if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
     gh release create "v$VERSION" "$ARCHIVE" "$DMG" \
