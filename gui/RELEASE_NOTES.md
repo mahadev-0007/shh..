@@ -1,11 +1,11 @@
-# shh 1.4.8
+# shh 1.5.0
 
-See at a glance which chats are busy.
+Tables in chat look like tables, and busy chats are easy to spot.
 
+- **Tables are drawn as tables.** A table in Claude's reply has a header row,
+  a line between rows, and text that wraps inside its column instead of
+  breaking the whole layout. Bold, code and links show inside cells, and
+  Copy gives you the table as markdown.
 - **Working chats show a spinner.** In the chat list, a chat where Claude is
-  working, or still has agents or commands running in the background, shows
-  a spinner and "Working…".
-- **Chats waiting for you stand out.** A chat waiting for a permission or an
-  answer shows an amber dot and "Waiting for your answer".
-- **No more misleading green dots.** A chat that is open but idle no longer
-  has a dot, so only chats that need attention are marked.
+  working, or still has agents running in the background, shows a spinner and
+  "Working…"; one waiting for your answer shows an amber dot.
