@@ -47,7 +47,8 @@ final class ChatTextView: NSTextView {
         guard let layoutManager, let textContainer else { return super.intrinsicContentSize }
         layoutManager.ensureLayout(for: textContainer)
         let used = layoutManager.usedRect(for: textContainer)
-        return NSSize(width: NSView.noIntrinsicMetric, height: ceil(used.height))
+        return NSSize(width: NSView.noIntrinsicMetric,
+                      height: ceil(used.height + textContainerInset.height * 2))
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -413,7 +414,8 @@ final class AssistantRow: NSView, ChatRow {
         let v: NSView
         switch seg {
         case .prose: v = ChatTextView.make()
-        case .code, .table: v = CodeBlockView()
+        case .code: v = CodeBlockView()
+        case .table: v = TableBlockView()
         }
         fill(v, with: seg)
         return v
@@ -426,7 +428,122 @@ final class AssistantRow: NSView, ChatRow {
         case .code(let lang, let body):
             (view as? CodeBlockView)?.set(label: lang.isEmpty ? "code" : lang, body: body)
         case .table(let rows):
-            (view as? CodeBlockView)?.set(label: "table", body: ChatMarkdown.tableText(rows))
+            (view as? TableBlockView)?.set(rows)
+        }
+    }
+}
+
+/// A markdown table as a table: a header row, a line between rows, and text
+/// that wraps inside its column. Columns get room by how much they hold.
+final class TableBlockView: NSView {
+    private let box = ChatBox(radius: 9)
+    private let stack = NSStackView()
+    private let copy = ChipButton("Copy", symbol: "doc.on.doc")
+    private var rows: [[String]] = []
+    private var cells: [[ChatTextView]] = []
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        stack.orientation = .vertical
+        stack.spacing = 0
+        stack.alignment = .leading
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        copy.translatesAutoresizingMaskIntoConstraints = false
+        copy.toolTip = "Copy as a markdown table"
+        copy.onClick = { [weak self] in
+            guard let self else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(ChatMarkdown.tableText(self.rows), forType: .string)
+            Motion.crossfade(self.copy)
+            self.copy.title = "Copied"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.copy.title = "Copy"
+            }
+        }
+        addSubview(box)
+        box.addSubview(stack)
+        addSubview(copy)
+        NSLayoutConstraint.activate([
+            copy.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            copy.trailingAnchor.constraint(equalTo: trailingAnchor),
+            box.topAnchor.constraint(equalTo: copy.bottomAnchor, constant: 4),
+            box.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            box.leadingAnchor.constraint(equalTo: leadingAnchor),
+            box.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: box.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: box.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ rows: [[String]]) {
+        guard rows != self.rows else { return }
+        let columns = rows.map(\.count).max() ?? 0
+        let sameShape = rows.count == self.rows.count
+            && columns == (self.rows.map(\.count).max() ?? 0)
+        self.rows = rows
+        if !sameShape { rebuild(columns: columns) }
+        for (r, row) in rows.enumerated() {
+            for c in 0..<columns {
+                let text = c < row.count ? row[c] : ""
+                let font = r == 0 ? NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+                                  : NSFont.systemFont(ofSize: 12.5)
+                cells[r][c].set(ChatMarkdown.inline(text, font: font, color: Text.primary))
+            }
+        }
+    }
+
+    private func rebuild(columns: Int) {
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        cells = []
+        guard columns > 0 else { return }
+        // room by content: the longest cell in each column, within limits, so
+        // a column of short labels doesn't take as much as one of sentences
+        let weights = (0..<columns).map { c -> CGFloat in
+            let longest = rows.map { c < $0.count ? $0[c].count : 0 }.max() ?? 0
+            return CGFloat(min(max(longest, 6), 48))
+        }
+        let total = weights.reduce(0, +)
+        for (r, _) in rows.enumerated() {
+            let line = ChatBox(radius: 0)
+            line.layer?.borderWidth = 0
+            line.fill = r == 0 ? Ink.hover : .clear
+            let cellsStack = NSStackView()
+            cellsStack.orientation = .horizontal
+            cellsStack.alignment = .top
+            cellsStack.spacing = 0
+            cellsStack.distribution = .fill
+            cellsStack.translatesAutoresizingMaskIntoConstraints = false
+            line.addSubview(cellsStack)
+            var rowCells: [ChatTextView] = []
+            for c in 0..<columns {
+                let t = ChatTextView.make()
+                t.textContainerInset = NSSize(width: 10, height: 7)
+                cellsStack.addArrangedSubview(t)
+                t.widthAnchor.constraint(equalTo: cellsStack.widthAnchor,
+                                         multiplier: weights[c] / total).isActive = true
+                rowCells.append(t)
+            }
+            NSLayoutConstraint.activate([
+                cellsStack.topAnchor.constraint(equalTo: line.topAnchor),
+                cellsStack.bottomAnchor.constraint(equalTo: line.bottomAnchor),
+                cellsStack.leadingAnchor.constraint(equalTo: line.leadingAnchor),
+                cellsStack.trailingAnchor.constraint(equalTo: line.trailingAnchor),
+            ])
+            if r > 0 {
+                let rule = ChatBox(radius: 0)
+                rule.layer?.borderWidth = 0
+                rule.fill = Ink.border
+                rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+                stack.addArrangedSubview(rule)
+                rule.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
+            stack.addArrangedSubview(line)
+            line.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            cells.append(rowCells)
         }
     }
 }

@@ -89,36 +89,16 @@ enum ChatMarkdown {
         var t = row.trimmingCharacters(in: .whitespaces)
         if t.hasPrefix("|") { t.removeFirst() }
         if t.hasSuffix("|") { t.removeLast() }
-        return t.components(separatedBy: "|").map {
-            stripInline($0.trimmingCharacters(in: .whitespaces))
-        }
+        // cells keep their inline marks: they are drawn as formatted text
+        return t.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
-    /// Table cells are shown in a fixed-width grid, so their inline marks go.
-    private static func stripInline(_ s: String) -> String {
-        (try? NSAttributedString(
-            markdown: s,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))?.string ?? s
-    }
-
-    /// A table as aligned fixed-width text.
+    /// A table as markdown again, for Copy: it pastes into notes and docs as a table.
     static func tableText(_ rows: [[String]]) -> String {
-        let columns = rows.map(\.count).max() ?? 0
-        var widths = [Int](repeating: 0, count: columns)
-        for row in rows {
-            for (c, cell) in row.enumerated() { widths[c] = max(widths[c], cell.count) }
-        }
-        func render(_ row: [String]) -> String {
-            (0..<columns).map { c in
-                let cell = c < row.count ? row[c] : ""
-                return cell + String(repeating: " ", count: widths[c] - cell.count)
-            }.joined(separator: "   ").trimmingCharacters(in: .whitespaces)
-        }
-        var lines = rows.map(render)
-        if lines.count > 1 {
-            lines.insert(widths.map { String(repeating: "─", count: $0) }
-                .joined(separator: "   "), at: 1)
-        }
+        guard let first = rows.first else { return "" }
+        let line: ([String]) -> String = { "| " + $0.joined(separator: " | ") + " |" }
+        var lines = [line(first), line(first.map { _ in "---" })]
+        lines += rows.dropFirst().map(line)
         return lines.joined(separator: "\n")
     }
 
