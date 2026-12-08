@@ -6,8 +6,8 @@
         <language>en</language>
         <item>
             <title>1.4.7</title>
-            <pubDate>Tue, 08 Dec 2026 00:24:46 +0000</pubDate>
-            <sparkle:version>60</sparkle:version>
+            <pubDate>Tue, 08 Dec 2026 01:03:01 +0000</pubDate>
+            <sparkle:version>61</sparkle:version>
             <sparkle:shortVersionString>1.4.7</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
             <description><![CDATA[
@@ -29,7 +29,7 @@ Fixes for the chat message box, permissions and models.
             <enclosure url="https://github.com/mahadev-0007/shh../releases/download/v1.4.7/shh-1.4.7.zip"
                        length="7010692"
                        type="application/octet-stream"
-                       sparkle:edSignature="Xx8FAWSzlv0X85JqaKKTWazOSsLMFrI0xR2qY6oob5hJDbkyyZwU6T8aP9HpuOmEV36lMIEdCxverB6akd1cAQ==" />
+                       sparkle:edSignature="5aO8Bi6K6vDUSYy3fujEHiwFl6P6wcRnMIOZPqllEQDqe4JylcvkJrwRQNl3M4pmFnwSMx6SXBxiwF2jWGiqCQ==" />
         </item>
         <item>
             <title>1.4.6</title>
