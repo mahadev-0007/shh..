@@ -39,6 +39,10 @@ public final class DurableTransport: ChatTransport {
     private var settingUp = false
     private var queued: [String] = []
     private var generation = 0
+    /// A kill-session is on its way; an open waits for it.
+    private var killing = false
+    private var openAfterKill: (() -> Void)?
+
     /// Set once a server turns out to have no tmux.
     private var direct: DirectTransport?
 
@@ -120,6 +124,13 @@ public final class DurableTransport: ChatTransport {
 
     public func open(resume: String?) {
         if let direct { direct.open(resume: resume); return }
+        // a restart ends the old Claude Code first; starting before that is
+        // done would attach to it again, with its old flags
+        if killing {
+            settingUp = true
+            openAfterKill = { [weak self] in self?.open(resume: resume) }
+            return
+        }
         stopReader()
         settingUp = true
         generation += 1
@@ -194,11 +205,19 @@ public final class DurableTransport: ChatTransport {
         generation += 1
         settingUp = false
         queued = []
+        openAfterKill = nil
         stopReader()
         if endRemote {
+            killing = true
             utility(ClaudeCommand.loginWrap(
                 "\(ClaudeCommand.pathFallback); tmux kill-session -t '=\(session)' 2>/dev/null; true"),
-                nil) { _ in }
+                nil) { [weak self] _ in
+                guard let self else { return }
+                self.killing = false
+                let next = self.openAfterKill
+                self.openAfterKill = nil
+                next?()
+            }
         }
     }
 

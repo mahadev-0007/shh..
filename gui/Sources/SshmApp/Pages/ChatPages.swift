@@ -24,9 +24,53 @@ final class ChatServerInfo {
 
     func home(_ server: Server) -> String? { RemoteClaude.cached(server)?.home }
 
+    /// Claude Code's own model list per server (Fable, Opus, …), as its /model shows it.
+    private var modelLists: [String: [ChatModel.Choice]] = [:]
+    private var loadingModels: Set<String> = []
+
+    /// The server's own list once it has answered; the aliases until then.
+    func models(_ server: Server) -> [ChatModel.Choice] {
+        modelLists[server.name] ?? ChatModel.choices
+    }
+
+    /// Ask Claude Code on the server for its models, once per app run.
+    func loadModels(_ server: Server) {
+        let slug = server.name
+        guard modelLists[slug] == nil, !loadingModels.contains(slug) else { return }
+        loadingModels.insert(slug)
+        ChatSSH.run(server: server, command: ClaudeCommand.loginWrap(ChatModel.listScript)) {
+            [weak self] result in
+            guard let self else { return }
+            self.loadingModels.remove(slug)
+            guard case .success(let out) = result else { return }
+            let list = ChatModel.parseList(out)
+            guard !list.isEmpty else { return }
+            self.modelLists[slug] = list
+            NotificationCenter.default.post(name: Self.changed, object: nil)
+        }
+    }
+
+    /// The model picker's menu for a server.
+    func modelMenu(_ server: Server, current: String?,
+                   pick: @escaping (String?) -> Void) -> NSMenu {
+        loadModels(server)
+        let menu = NSMenu()
+        for m in models(server) {
+            let item = ClosureMenuItem(m.label, checked: m.id == current) { pick(m.id) }
+            item.toolTip = m.detail
+            menu.addItem(item)
+        }
+        if modelLists[server.name] == nil {
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem.heading("Asking Claude Code for its models…"))
+        }
+        return menu
+    }
+
     /// Ask the server what it has, unless that is already known or under way.
     func load(_ server: Server, force: Bool = false) {
         let slug = server.name
+        loadModels(server)
         guard force || sessions[slug] == nil, !loading.contains(slug) else { return }
         loading.insert(slug)
         if RemoteClaude.cached(server) == nil {
@@ -63,7 +107,7 @@ final class NewChatView: ThemedView {
 
     private var server: ServerVM?
     private var dir: String?
-    private var preset: PermissionPreset = .acceptEdits
+    private var preset: PermissionPreset = .auto
     private var model: String?
     private var store: ChatStore { ChatManager.shared.store }
 
@@ -87,17 +131,12 @@ final class NewChatView: ThemedView {
         composer.folderChip.makeMenu = { [weak self] in self?.folderMenu() }
         composer.presetChip.makeMenu = { [weak self] in self?.presetMenu() }
         composer.modelChip.makeMenu = { [weak self] in
-            guard let self else { return nil }
-            let menu = NSMenu()
-            for m in ChatModel.choices {
-                let item = ClosureMenuItem(m.label, checked: m.id == self.model) { [weak self] in
-                    self?.model = m.id
-                    self?.render()
-                }
-                item.toolTip = m.detail
-                menu.addItem(item)
+            guard let self, let server = self.server else { return nil }
+            return ChatServerInfo.shared.modelMenu(server.server, current: self.model) {
+                [weak self] in
+                self?.model = $0
+                self?.render()
             }
-            return menu
         }
         composer.serverChip.toolTip = "The server. It follows the project; change it "
             + "to work in a folder on another machine."
@@ -183,7 +222,7 @@ final class NewChatView: ThemedView {
     private func choose(server vm: ServerVM, dir newDir: String?) {
         server = vm
         dir = newDir ?? store.chats.first { $0.server == vm.slug }?.projectDir
-        preset = dir.map { store.workspace(server: vm.slug, projectDir: $0).preset } ?? .acceptEdits
+        preset = Self.startPreset(dir.map { store.workspace(server: vm.slug, projectDir: $0).preset })
         model = dir.flatMap { store.workspace(server: vm.slug, projectDir: $0).model }
         ChatServerInfo.shared.load(vm.server)
         render()
@@ -199,10 +238,17 @@ final class NewChatView: ThemedView {
         }
         if d.count > 1 && d.hasSuffix("/") { d.removeLast() }
         dir = d
-        preset = store.workspace(server: server.slug, projectDir: d).preset
+        preset = Self.startPreset(store.workspace(server: server.slug, projectDir: d).preset)
         model = store.workspace(server: server.slug, projectDir: d).model
         render()
         composer.focus()
+    }
+
+    /// A new chat starts in the folder's last mode, except Full trust: that
+    /// is chosen again each time, on purpose. Auto otherwise.
+    private static func startPreset(_ last: PermissionPreset?) -> PermissionPreset {
+        guard let last, last != .fullTrust else { return .auto }
+        return last
     }
 
     /// `/home/me/app` reads better as `~/app`.
@@ -229,7 +275,8 @@ final class NewChatView: ThemedView {
         composer.folderChip.isPlaceholder = dir == nil
         composer.presetChip.title = preset.label
         composer.presetChip.tone = preset == .fullTrust ? Ink.warning : nil
-        composer.modelChip.title = ChatModel.label(model)
+        composer.modelChip.title = ChatModel.label(
+            model, in: server.map { ChatServerInfo.shared.models($0.server) } ?? ChatModel.choices)
         composer.modelChip.isHidden = server == nil
 
         if let server {

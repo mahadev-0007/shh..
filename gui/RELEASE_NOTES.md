@@ -1,21 +1,16 @@
-# shh 1.4.6
+# shh 1.4.7
 
-Chat no longer freezes or stalls in long sessions.
+Fixes for the chat message box, permissions and models.
 
-- **No more freezing while Claude works.** A long conversation was laid out
-  again from top to bottom on every update, many times a second, which could
-  lock up the whole app. Updates are now grouped, chats you aren't looking at
-  wait until you open them, and only recent messages are kept on screen.
-- **Opening and switching chats is fast.** Switching between open chats is
-  instant, and a long chat opens with its latest messages; "Show earlier
-  messages" at the top loads the rest.
-- **Chat history takes far less space.** Screenshots and output from
-  sub-agents' tools are no longer saved, and existing history is trimmed the
-  first time a chat is opened (one 106 MB chat became 13 MB).
-- **Auto permission mode.** Claude Code's auto mode is now in the permissions
-  menu: it judges each action itself and runs what is safe without asking.
-- **Full trust on a root login now explains itself.** Claude Code refuses
-  that combination; the chat says so and suggests Auto, instead of repeating
-  the raw error.
-- **Shift+Return messages show properly.** A message typed with Shift+Return
-  used to appear as an empty bubble.
+- **Pasted messages show properly.** A long paste could appear in the chat
+  as an empty dark bubble. Long messages are now drawn in pieces.
+- **The message box scrolls.** Long text, typed or pasted, can be scrolled
+  instead of being cut off.
+- **Paste files and screenshots.** Cmd-V with a copied file or a screenshot
+  on the clipboard attaches it, like dropping it on the box.
+- **New chats start in Auto.** Full trust is no longer carried over to a new
+  chat; choose it again when you want it.
+- **Permission changes apply at once,** even while Claude is working. They
+  used to wait for a restart that didn't always happen.
+- **Models come from Claude Code.** The model menu lists what Claude Code on
+  the server offers, Fable included, and switching takes effect at once.

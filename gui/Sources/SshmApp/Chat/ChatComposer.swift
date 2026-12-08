@@ -210,6 +210,12 @@ final class ChatComposer: ThemedView, NSTextViewDelegate {
         input.insertionPointColor = Ink.accent
         input.drawsBackground = false
         input.isVerticallyResizable = true
+        input.isHorizontallyResizable = false
+        // without these the text view never grows past the box, so a long
+        // message can't be scrolled
+        input.minSize = NSSize(width: 0, height: Self.minInput)
+        input.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
+                               height: CGFloat.greatestFiniteMagnitude)
         input.autoresizingMask = [.width]
         input.textContainerInset = NSSize(width: 4, height: 8)
         input.isAutomaticQuoteSubstitutionEnabled = false
@@ -434,6 +440,8 @@ final class ChatComposer: ThemedView, NSTextViewDelegate {
         if abs(inputHeight.constant - h) > 0.5 {
             Motion.layout(superview, duration: Motion.quick) { self.inputHeight.constant = h }
         }
+        // keep the cursor in sight once the box stops growing
+        input.scrollRangeToVisible(input.selectedRange())
         let ready = !input.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !attachments.isEmpty
         sendButton.animator().alphaValue = ready ? 1 : 0.45

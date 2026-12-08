@@ -25,7 +25,7 @@ public struct ChatRecord: Codable, Equatable, Identifiable {
 
 /// Settings kept per server and folder.
 public struct WorkspaceSettings: Codable, Equatable {
-    public var preset: PermissionPreset = .acceptEdits
+    public var preset: PermissionPreset = .auto
     /// `!` commands, oldest first.
     public var shellHistory: [String] = []
     /// The model to ask for (`opus`, `sonnet`, …); nil is Claude Code's default.

@@ -264,15 +264,10 @@ final class ChatController {
         store.updateWorkspace(server: server.name, projectDir: record.projectDir) {
             $0.model = model
         }
-        // like permissions, the model is fixed when Claude Code starts
-        if engine.state == .working {
-            engine.addNotice("The model changes to \(ChatModel.label(model)) with the next "
-                           + "message after this turn.")
-            restartPending = true
-        } else {
-            engine.restart()
-            engine.addNotice("Model: \(ChatModel.label(model)).")
-        }
+        // Claude Code switches model while it runs; otherwise the next start uses it
+        let name = ChatModel.label(model, in: ChatServerInfo.shared.models(server))
+        engine.switchModel(model)
+        engine.addNotice("Model: \(name).")
         view.refreshHeader()
     }
     private var restartPending = false
@@ -381,11 +376,13 @@ final class ChatController {
         store.updateWorkspace(server: server.name, projectDir: record.projectDir) {
             $0.preset = preset
         }
-        // flags are fixed when Claude Code starts, so it has to start again;
-        // the session resumes, nothing is lost
-        if engine.state == .working {
-            engine.addNotice("Permissions change to “\(preset.label)” after this turn "
-                           + "is stopped or finishes and the next message is sent.")
+        // Claude Code switches mode while it runs, even mid-turn. Full trust
+        // is the exception: it needs a fresh start in that mode.
+        if preset != .fullTrust, engine.switchMode(preset) {
+            engine.addNotice("Permissions: \(preset.label).")
+        } else if engine.state == .working {
+            engine.addNotice("Permissions change to “\(preset.label)” when this turn finishes.")
+            restartPending = true
         } else {
             engine.restart()
             engine.addNotice("Permissions: \(preset.label).")

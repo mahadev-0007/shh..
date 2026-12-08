@@ -41,6 +41,14 @@ final class ChatInputTextView: NSTextView {
         pasteAsPlainText(sender)
     }
 
+    // a plain-text view greys out Paste for a clipboard with only a picture
+    // on it (a screenshot); that is an attachment here
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), onAttach != nil,
+           ChatAttachments.hasFiles(.general) { return true }
+        return super.validateUserInterfaceItem(item)
+    }
+
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
         super.acceptableDragTypes + ChatAttachments.dragTypes
     }
@@ -255,15 +263,15 @@ final class ChatView: ThemedView {
         composer.presetChip.makeMenu = { [weak self] in self?.presetMenu() }
         composer.modelChip.makeMenu = { [weak self] in
             guard let self else { return nil }
-            let menu = NSMenu()
-            for m in ChatModel.choices {
-                let item = ClosureMenuItem(m.label, checked: m.id == self.controller.model) {
-                    [weak self] in self?.controller.setModel(m.id)
-                }
-                item.toolTip = m.detail
-                menu.addItem(item)
+            return ChatServerInfo.shared.modelMenu(self.controller.server,
+                                                   current: self.controller.model) {
+                [weak self] in self?.controller.setModel($0)
             }
-            return menu
+        }
+        ChatServerInfo.shared.loadModels(controller.server)
+        NotificationCenter.default.addObserver(forName: ChatServerInfo.changed, object: nil,
+                                               queue: .main) { [weak self] _ in
+            self?.refreshHeader()
         }
         queueLabel.font = Fonts.caption
         queueLabel.textColor = Text.secondary
@@ -396,7 +404,8 @@ final class ChatView: ThemedView {
         composer.folderChip.toolTip = dir
         composer.presetChip.title = controller.preset.label
         composer.presetChip.tone = controller.preset == .fullTrust ? Ink.warning : nil
-        composer.modelChip.title = ChatModel.label(controller.model)
+        composer.modelChip.title = ChatModel.label(
+            controller.model, in: ChatServerInfo.shared.models(controller.server))
     }
 
     /// Show what is waiting to be sent once the current turn ends.

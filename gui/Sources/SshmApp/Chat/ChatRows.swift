@@ -172,24 +172,56 @@ private func symbol(_ name: String, size: CGFloat = 11, weight: NSFont.Weight = 
 
 final class UserRow: NSView, ChatRow {
     private let bubble = ChatBox(radius: 14)
-    private let text = ChatTextView.make()
+    /// The text in pieces: one view for a long paste is taller than a layer
+    /// can be drawn, and shows as a blank bubble.
+    private let pieces = NSStackView()
+    private var texts: [ChatTextView] = []
     private var width: NSLayoutConstraint!
+
+    /// At most `maxLines` lines and `maxChars` characters each; a longer line
+    /// (minified JSON, a log line) is cut on its own.
+    static func pieces(_ s: String, maxLines: Int = 80, maxChars: Int = 4000) -> [String] {
+        var out: [String] = []
+        var cur: [Substring] = [], n = 0
+        func flush() {
+            if !cur.isEmpty { out.append(cur.joined(separator: "\n")); cur = []; n = 0 }
+        }
+        for var line in s.split(separator: "\n", omittingEmptySubsequences: false) {
+            while line.count > maxChars {
+                flush()
+                let cut = line.index(line.startIndex, offsetBy: maxChars)
+                out.append(String(line[..<cut]))
+                line = line[cut...]
+            }
+            if cur.count >= maxLines || n + line.count > maxChars { flush() }
+            cur.append(line)
+            n += line.count + 1
+        }
+        flush()
+        return out.isEmpty ? [""] : out
+    }
 
     init(_ item: ChatItem) {
         super.init(frame: .zero)
         bubble.fill = Ink.hover
         addSubview(bubble)
-        bubble.addSubview(text)
-        width = bubble.widthAnchor.constraint(equalToConstant: 120)
+        pieces.orientation = .vertical
+        pieces.alignment = .leading
+        pieces.spacing = 0
+        pieces.translatesAutoresizingMaskIntoConstraints = false
+        bubble.addSubview(pieces)
+        // a normal width from the start: laid out first at a sliver, a long
+        // paste wraps into a view far taller than can be drawn
+        width = bubble.widthAnchor.constraint(equalToConstant: 480)
         NSLayoutConstraint.activate([
             bubble.topAnchor.constraint(equalTo: topAnchor),
             bubble.bottomAnchor.constraint(equalTo: bottomAnchor),
             bubble.trailingAnchor.constraint(equalTo: trailingAnchor),
             width,
-            text.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 9),
-            text.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -9),
-            text.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 13),
-            text.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -13),
+            pieces.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 9),
+            pieces.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -9),
+            pieces.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 13),
+            pieces.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -13),
         ])
         update(item)
     }
@@ -199,9 +231,20 @@ final class UserRow: NSView, ChatRow {
         guard case .user(_, let s) = item else { return }
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 2.5
-        text.set(NSAttributedString(string: s, attributes: [
+        let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: ChatMarkdown.bodySize),
-            .foregroundColor: Text.primary, .paragraphStyle: style]))
+            .foregroundColor: Text.primary, .paragraphStyle: style]
+        let parts = Self.pieces(s)
+        while texts.count < parts.count {
+            let t = ChatTextView.make()
+            pieces.addArrangedSubview(t)
+            t.widthAnchor.constraint(equalTo: pieces.widthAnchor).isActive = true
+            texts.append(t)
+        }
+        while texts.count > parts.count { texts.removeLast().removeFromSuperview() }
+        for (t, part) in zip(texts, parts) {
+            t.set(NSAttributedString(string: part, attributes: attrs))
+        }
         needsLayout = true
     }
 
@@ -209,10 +252,10 @@ final class UserRow: NSView, ChatRow {
         // the bubble hugs short messages and stops at 80% of the column
         guard bounds.width > 1 else { super.layout(); return }
         let limit = max(80, bounds.width * 0.8 - 26)
-        let wanted = text.naturalWidth(limit: limit) + 26
+        let wanted = (texts.map { $0.naturalWidth(limit: limit) }.max() ?? 0) + 26
         if abs(width.constant - wanted) > 0.5 {
             width.constant = wanted
-            text.needsDisplay = true
+            texts.forEach { $0.needsDisplay = true }
         }
         super.layout()
     }

@@ -435,6 +435,50 @@ final class ChatCoreTests: XCTestCase {
         transport.close(endRemote: false)
     }
 
+    /// A restart ends the old Claude Code first. Starting again before that
+    /// kill is done used to attach to the old one, with its old flags.
+    func testOpenAfterRestartWaitsForTheKill() {
+        var commands: [String] = []
+        var pending: [(Result<String, Error>) -> Void] = []
+        let transport = DurableTransport(
+            chatID: "ABC", linesRead: 0,
+            launch: { ClaudeLaunch(projectDir: "/tmp") },
+            makeChannel: { ProcessChannel(executable: "/bin/sh", arguments: ["-c", $0]) },
+            utility: { command, _, done in commands.append(command); pending.append(done) })
+        transport.close(endRemote: true)
+        XCTAssertTrue(commands[0].contains("kill-session"))
+        transport.open(resume: "S1")
+        transport.send("hello")
+        XCTAssertEqual(commands.count, 1, "nothing starts until the kill is done")
+        pending[0](.success(""))
+        XCTAssertEqual(commands.count, 2)
+        XCTAssertTrue(commands[1].contains("new-session"))
+        transport.close(endRemote: false)
+    }
+
+    func testLiveModeAndModelLines() throws {
+        let mode = ClaudeCommand.setModeLine(requestID: "m1", preset: .readOnly)
+        XCTAssertTrue(mode.contains(#""subtype":"set_permission_mode""#))
+        XCTAssertTrue(mode.contains(#""mode":"default""#))
+        XCTAssertTrue(ClaudeCommand.setModelLine(requestID: "m2", model: "fable")
+            .contains(#""model":"fable""#))
+        XCTAssertFalse(ClaudeCommand.setModelLine(requestID: "m3", model: nil).contains("model\":"))
+        XCTAssertEqual(PermissionPreset.fullTrust.claudeMode, "bypassPermissions")
+    }
+
+    /// Claude Code 2.1's answer to `initialize`, trimmed.
+    func testModelListFromClaudeCode() {
+        let out = """
+        {"type":"system","subtype":"hook_started"}
+        {"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5"},{"value":"fable","displayName":"Fable 5.2","description":"For your toughest challenges"},{"value":"claude-haiku-4-5","displayName":"Haiku 4.5","overflow":true}]}}}
+        """
+        let list = ChatModel.parseList(out)
+        XCTAssertEqual(list.map { $0.id }, [nil, "fable"])
+        XCTAssertEqual(list.map { $0.label }, ["Default model", "Fable 5.2"])
+        XCTAssertEqual(ChatModel.label("fable", in: list), "Fable 5.2")
+        XCTAssertTrue(ChatModel.parseList("not json").isEmpty)
+    }
+
     // MARK: - permission requests and questions
 
     private let askBash = #"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch a"},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch a"}],"behavior":"allow","destination":"localSettings"}],"tool_use_id":"t1"}}"#

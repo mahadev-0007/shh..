@@ -59,6 +59,18 @@ public enum PermissionPreset: String, Codable, CaseIterable {
     /// Files attached to a message are copied here; reading them needs no asking.
     public static let readUploads = "Read(~/.sshclaude/uploads/**)"
 
+    /// Claude Code's own name for the mode, for switching it while it runs.
+    /// Read-only runs as "default"; the app refuses what it asks for.
+    public var claudeMode: String {
+        switch self {
+        case .acceptEdits: return "acceptEdits"
+        case .auto: return "auto"
+        case .ask, .readOnly: return "default"
+        case .plan: return "plan"
+        case .fullTrust: return "bypassPermissions"
+        }
+    }
+
     /// The next wider preset, for "Re-run with more permissions".
     public var wider: PermissionPreset? {
         switch self {
@@ -186,6 +198,20 @@ public enum ClaudeCommand {
     public static func interruptLine(requestID: String) -> String {
         encode(["type": "control_request", "request_id": requestID,
                 "request": ["subtype": "interrupt"]])
+    }
+
+    /// Switch the permission mode of the running Claude Code, no restart.
+    /// Full trust can't be switched to this way unless it was started in it.
+    public static func setModeLine(requestID: String, preset: PermissionPreset) -> String {
+        encode(["type": "control_request", "request_id": requestID,
+                "request": ["subtype": "set_permission_mode", "mode": preset.claudeMode]])
+    }
+
+    /// Switch the model of the running Claude Code; nil is its default.
+    public static func setModelLine(requestID: String, model: String?) -> String {
+        var request: [String: Any] = ["subtype": "set_model"]
+        if let model, !model.isEmpty { request["model"] = model }
+        return encode(["type": "control_request", "request_id": requestID, "request": request])
     }
 
     /// The answer to a permission request or a set of questions.

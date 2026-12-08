@@ -265,6 +265,29 @@ public final class ChatEngine {
         state = .working
     }
 
+    /// Change the permission mode of the running Claude Code at once, even
+    /// mid-turn. False when nothing is running; the next start reads it then.
+    @discardableResult
+    public func switchMode(_ preset: PermissionPreset) -> Bool {
+        sendControl { ClaudeCommand.setModeLine(requestID: "mode-\($0)", preset: preset) }
+    }
+
+    /// Change the model of the running Claude Code at once. False when
+    /// nothing is running.
+    @discardableResult
+    public func switchModel(_ model: String?) -> Bool {
+        sendControl { ClaudeCommand.setModelLine(requestID: "model-\($0)", model: model) }
+    }
+
+    private func sendControl(_ line: (Int) -> String) -> Bool {
+        guard state == .ready || state == .working else { return false }
+        requestCounter += 1
+        let l = line(requestCounter)
+        note(.sent, l)
+        transport.send(l)
+        return true
+    }
+
     /// Interrupt the running turn but keep the session.
     public func stop() {
         guard state == .working, !interruptSent else { return }
