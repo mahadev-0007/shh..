@@ -6,8 +6,8 @@
         <language>en</language>
         <item>
             <title>1.4.9</title>
-            <pubDate>Tue, 08 Dec 2026 01:17:46 +0000</pubDate>
-            <sparkle:version>68</sparkle:version>
+            <pubDate>Tue, 08 Dec 2026 02:15:20 +0000</pubDate>
+            <sparkle:version>70</sparkle:version>
             <sparkle:shortVersionString>1.4.9</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
             <description><![CDATA[
@@ -24,7 +24,7 @@ See at a glance which chats are busy.
             <enclosure url="https://github.com/mahadev-0007/shh../releases/download/v1.4.9/shh-1.4.9.zip"
                        length="7011960"
                        type="application/octet-stream"
-                       sparkle:edSignature="munU58WmKNvM8gOqHudny3ET9Kgn5Mj7jR+tOTjsU01izrKV57eLHHySE/mWYH7yzGsRy7rfuPzfDsrOVhvjDQ==" />
+                       sparkle:edSignature="bqMSXbKzpUhAMrgY+cTgGa8k8rn8wauXw3HPUQvX6Xzr7837ImlZgG/buNHXyXWwS/iLGF2TF4FWoeCQmri0Cw==" />
         </item>
         <item>
             <title>1.4.8</title>
