@@ -8,8 +8,8 @@ private struct ChatListEntry: Equatable {
     var id: String
     var title: String
     var detail = ""
-    /// 0 closed, 1 open, 2 working, 3 disconnected
-    var state = 0
+    enum Activity { case none, working, waiting, offline }
+    var activity = Activity.none
     var selected = false
     var dimmed = false
 }
@@ -40,17 +40,36 @@ private final class ChatListRow: ThemedView {
         texts.spacing = 1
         texts.translatesAutoresizingMaskIntoConstraints = false
         addSubview(texts)
+        // what the chat is doing, at a glance: a spinner while Claude works,
+        // an amber dot while it waits for an answer
         var trailing = trailingAnchor
-        if entry.state > 0 {
-            let dot = StatusDot(entry.state == 2 ? .connecting
-                                : (entry.state == 3 ? .offline : .online))
-            addSubview(dot)
+        var mark: NSView?
+        switch entry.activity {
+        case .working:
+            let spinner = NSProgressIndicator()
+            spinner.style = .spinning
+            spinner.controlSize = .small
+            spinner.isDisplayedWhenStopped = false
+            spinner.translatesAutoresizingMaskIntoConstraints = false
+            spinner.widthAnchor.constraint(equalToConstant: 14).isActive = true
+            spinner.heightAnchor.constraint(equalToConstant: 14).isActive = true
+            spinner.startAnimation(nil)
+            spinner.toolTip = "Claude is working"
+            mark = spinner
+        case .waiting:
+            let dot = StatusDot(.warning, size: 8)
+            dot.toolTip = "Waiting for your answer"
+            mark = dot
+        case .none, .offline:
+            break
+        }
+        if let mark {
+            addSubview(mark)
             NSLayoutConstraint.activate([
-                dot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-                dot.centerYAnchor.constraint(equalTo: centerYAnchor),
+                mark.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+                mark.centerYAnchor.constraint(equalTo: centerYAnchor),
             ])
-            trailing = dot.leadingAnchor
-            if entry.state == 2 { DispatchQueue.main.async { Motion.pulse(dot, true) } }
+            trailing = mark.leadingAnchor
         }
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 44),
@@ -70,8 +89,13 @@ private final class ChatListRow: ThemedView {
                                               : NSColor.clear)).cg(self)
         layer?.borderWidth = entry.selected ? 1 : 0
         layer?.borderColor = Ink.border.cg(self)
-        title.textColor = entry.selected || hovering ? Text.primary : Text.secondary
-        detail.textColor = Text.muted
+        title.textColor = entry.selected || hovering || entry.activity != .none
+            ? Text.primary : Text.secondary
+        switch entry.activity {
+        case .working: detail.textColor = Ink.accent
+        case .waiting: detail.textColor = Ink.warning
+        case .offline, .none: detail.textColor = Text.muted
+        }
     }
 
     override func updateTrackingAreas() {
@@ -203,23 +227,24 @@ final class ChatListPanel: NSView {
                 lastGroup = g
                 out.append(ChatListEntry(kind: .heading, id: "h:" + g, title: g))
             }
-            var state = 0
-            var waiting = false
+            var activity = ChatListEntry.Activity.none
             if let live = manager.controller(id: r.id) {
-                waiting = live.engine.transcript.pendingPrompt != nil
-                switch live.engine.state {
-                case .working: state = 2
-                case .ready: state = 1
-                case .disconnected: state = 3
-                case .idle: state = 0
-                }
+                if live.engine.transcript.pendingPrompt != nil { activity = .waiting }
+                else if live.isBusy { activity = .working }
+                else if case .disconnected = live.engine.state { activity = .offline }
             }
             let folder = (r.projectDir as NSString).lastPathComponent
+            let place = (serverFilter == nil ? "\(server) · " : "") + folder
+            let detail: String
+            switch activity {
+            case .working: detail = "Working… · \(place)"
+            case .waiting: detail = "Waiting for your answer · \(place)"
+            case .offline: detail = "Disconnected · \(place)"
+            case .none: detail = "\(place) · \(chatAgo(when))"
+            }
             out.append(ChatListEntry(
-                kind: .chat, id: r.id, title: r.title,
-                detail: waiting ? "Waiting for your answer"
-                    : (serverFilter == nil ? "\(server) · " : "") + "\(folder) · \(chatAgo(when))",
-                state: state, selected: r.id == manager.selectedID, dimmed: vm == nil))
+                kind: .chat, id: r.id, title: r.title, detail: detail,
+                activity: activity, selected: r.id == manager.selectedID, dimmed: vm == nil))
         }
 
         // sessions Claude Code has on the server that this app hasn't opened

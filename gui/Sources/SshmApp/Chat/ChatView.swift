@@ -464,6 +464,7 @@ final class ChatView: ThemedView {
                 statusDot.set(.online); statusLabel.stringValue = "Connected"
             }
         }
+        controller.busyMayHaveChanged()
     }
 
     /// Bring an agent's card into view.

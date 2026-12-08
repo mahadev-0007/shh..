@@ -166,8 +166,24 @@ final class ChatController {
     /// The view tells us when the engine's state moves, so lists elsewhere
     /// can show which chats are busy.
     func stateChanged() {
+        wasBusy = isBusy
         NotificationCenter.default.post(name: .chatsChanged, object: nil)
         if case .disconnected = engine.state { scheduleReconnect() }
+    }
+
+    /// Claude is answering, or agents and commands it started are still going.
+    var isBusy: Bool {
+        engine.state == .working
+            || (engine.state == .ready && engine.transcript.tasks.contains { $0.status == .running })
+    }
+    private var wasBusy = false
+
+    /// Background agents finishing changes the list's spinner without any
+    /// change of state; tell the list only when it flips.
+    func busyMayHaveChanged() {
+        guard isBusy != wasBusy else { return }
+        wasBusy = isBusy
+        NotificationCenter.default.post(name: .chatsChanged, object: nil)
     }
 
     private func updateRecord(_ body: (inout ChatRecord) -> Void) {
