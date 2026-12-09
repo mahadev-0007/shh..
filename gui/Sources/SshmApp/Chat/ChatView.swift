@@ -180,6 +180,9 @@ final class ChatView: ThemedView {
         subtitleLabel.font = Fonts.mono(11)
         subtitleLabel.textColor = Text.muted
         subtitleLabel.truncates(.byTruncatingMiddle)
+        titleLabel.toolTip = "Click to rename"
+        titleLabel.addGestureRecognizer(NSClickGestureRecognizer(
+            target: self, action: #selector(renameClicked)))
         let titles = NSStackView(views: [titleLabel, subtitleLabel])
         titles.orientation = .vertical
         titles.alignment = .leading
@@ -790,6 +793,11 @@ final class ChatView: ThemedView {
             self.scrollToBottom(animated: self.glide)
             self.glide = false
         }
+    }
+
+    @objc private func renameClicked() {
+        guard let window else { return }
+        ChatManager.shared.askToRename(id: controller.record.id, in: window)
     }
 
     // MARK: - slash commands done by the app

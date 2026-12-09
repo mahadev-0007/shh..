@@ -186,6 +186,11 @@ final class ChatController {
         NotificationCenter.default.post(name: .chatsChanged, object: nil)
     }
 
+    func rename(_ title: String) {
+        updateRecord { $0.title = title }
+        view.refreshHeader()
+    }
+
     private func updateRecord(_ body: (inout ChatRecord) -> Void) {
         body(&record)
         store.save(record)
@@ -259,7 +264,7 @@ final class ChatController {
             showMemory()
         case "rename", "name":
             // Claude Code names its session; the chat list shows the same name
-            if !arg.isEmpty { updateRecord { $0.title = arg } }
+            if !arg.isEmpty { rename(arg) }
             return false
         default:
             return false
@@ -715,6 +720,37 @@ final class ChatManager {
         open[id]?.close()
         open[id] = nil
         NotificationCenter.default.post(name: .chatsChanged, object: nil)
+    }
+
+    /// Give a chat a name of your own. An open chat keeps its own copy of
+    /// the record, so it is renamed there too, or the old title comes back.
+    func rename(id: String, to title: String) {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        if let c = open[id] {
+            c.rename(t)
+        } else if var r = store.chat(id: id) {
+            r.title = t
+            store.save(r)
+            NotificationCenter.default.post(name: .chatsChanged, object: nil)
+        }
+    }
+
+    /// Ask for a new name in a sheet on `window`.
+    func askToRename(id: String, in window: NSWindow) {
+        guard let record = store.chat(id: id) else { return }
+        let a = NSAlert()
+        a.messageText = "Rename chat"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.stringValue = record.title
+        a.accessoryView = field
+        a.addButton(withTitle: "Rename")
+        a.addButton(withTitle: "Cancel")
+        a.window.initialFirstResponder = field
+        a.beginSheetModal(for: window) { [weak self] r in
+            guard r == .alertFirstButtonReturn else { return }
+            self?.rename(id: id, to: field.stringValue)
+        }
     }
 
     func delete(id: String) {

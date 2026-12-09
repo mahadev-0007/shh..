@@ -335,6 +335,10 @@ final class ChatListPanel: NSView {
                 self?.manager.close(id: e.id)
             })
         }
+        menu.addItem(ClosureMenuItem("Rename…") { [weak self] in
+            guard let self, let window = self.window else { return }
+            self.manager.askToRename(id: e.id, in: window)
+        })
         menu.addItem(ClosureMenuItem("Delete Chat") { [weak self] in
             self?.manager.delete(id: e.id)
         })
