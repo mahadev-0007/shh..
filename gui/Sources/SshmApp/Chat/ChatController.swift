@@ -228,7 +228,122 @@ final class ChatController {
             if !command.isEmpty { runShell(command) }
             return
         }
+        if text.hasPrefix("/"), runHere(text) { return }
         sendToClaude(text)
+    }
+
+    // MARK: - slash commands
+
+    /// Commands that only work in Claude Code's own terminal screen, done by
+    /// the app instead, and ones the app has to know about. True when handled
+    /// here; everything else goes to Claude Code, which runs it.
+    private func runHere(_ text: String) -> Bool {
+        let parts = text.split(separator: " ", maxSplits: 1)
+        let name = parts[0].dropFirst().lowercased()
+        let arg = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+        switch name {
+        case "help":
+            engine.addReply(helpText())
+        case "status":
+            engine.addReply(statusText())
+        case "permissions":
+            view.openPresetMenu()
+        case "model":
+            // a name switches through the picker's path, so the chip follows
+            if arg.isEmpty { view.openModelMenu() } else { setModel(arg == "default" ? nil : arg) }
+        case "resume":
+            view.openResumeMenu()
+        case "export":
+            view.exportConversation()
+        case "memory":
+            showMemory()
+        case "rename", "name":
+            // Claude Code names its session; the chat list shows the same name
+            if !arg.isEmpty { updateRecord { $0.title = arg } }
+            return false
+        default:
+            return false
+        }
+        return true
+    }
+
+    /// Commands done here, for /help.
+    static let appCommands: [(name: String, detail: String)] = [
+        ("help", "This list"),
+        ("status", "Server, folder, session, model and permissions of this chat"),
+        ("model", "Choose the model, or /model <name>"),
+        ("permissions", "Choose what Claude may do without asking"),
+        ("resume", "Open an earlier Claude session from this server"),
+        ("export", "Save this conversation as a Markdown file"),
+        ("memory", "Show the CLAUDE.md files Claude reads here"),
+    ]
+
+    private func helpText() -> String {
+        var lines = ["**Commands**", ""]
+        lines += Self.appCommands.map { "- `/\($0.name)` — \($0.detail)" }
+        let claude = ChatServerInfo.shared.commands(server)
+            .filter { c in !Self.appCommands.contains { $0.name == c.name } }
+        let builtin = claude.filter(\.builtin)
+        if !builtin.isEmpty {
+            lines += ["", "**Claude Code**", ""]
+            lines += builtin.map { c in
+                "- `/\(c.name)\(c.argument.isEmpty ? "" : " " + c.argument)` — \(c.detail)"
+            }
+        }
+        let skills = claude.count - builtin.count
+        if skills > 0 {
+            lines += ["", "Plus \(skills) skill and plugin command\(skills == 1 ? "" : "s"). "
+                      + "Type / to see them all."]
+        }
+        lines += ["", "`!command` runs a shell command in the project folder."]
+        return lines.joined(separator: "\n")
+    }
+
+    private func statusText() -> String {
+        let state: String
+        switch engine.state {
+        case .idle: state = "Not running"
+        case .ready: state = "Connected"
+        case .working: state = "Working"
+        case .disconnected(let why): state = "Disconnected (\(why))"
+        }
+        var rows: [(String, String)] = [
+            ("Server", "\(serverTitle) (\(server.user)@\(server.host))"),
+            ("Folder", record.projectDir),
+            ("Session", engine.sessionID ?? "Not started yet"),
+            ("Model", ChatModel.label(model, in: ChatServerInfo.shared.models(server))),
+            ("Permissions", preset.label),
+            ("Claude Code", state),
+        ]
+        if let v = host?.version, !v.isEmpty { rows.append(("Version", v)) }
+        return "**Status**\n\n" + rows.map { "- **\($0.0):** \($0.1)" }.joined(separator: "\n")
+    }
+
+    /// The memory files Claude Code loads for this folder. Changing them is
+    /// a job for Claude ("add to CLAUDE.md: …") or the terminal.
+    private func showMemory() {
+        let dir = ShellQuote.path(record.projectDir)
+        let script = "for f in \"$HOME/.claude/CLAUDE.md\" \(dir)/CLAUDE.md \(dir)/CLAUDE.local.md; do "
+            + "[ -f \"$f\" ] && { printf '\\001%s\\n' \"$f\"; head -c 20000 \"$f\"; echo; }; done; true"
+        ChatSSH.run(server: server, command: ClaudeCommand.loginWrap(script)) { [weak self] result in
+            guard let self else { return }
+            guard case .success(let out) = result else {
+                self.engine.addNotice("Couldn't read the memory files.", isError: true); return
+            }
+            let files = out.components(separatedBy: "\u{1}").filter { !$0.isEmpty }
+            guard !files.isEmpty else {
+                self.engine.addReply("No CLAUDE.md here yet. Ask Claude to create one, "
+                                     + "or run `/init` to have it write one for this project.")
+                return
+            }
+            let parts = files.map { f -> String in
+                let lines = f.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+                let body = lines.count > 1 ? String(lines[1]) : ""
+                return "**\(lines[0])**\n\n```markdown\n\(body.trimmingCharacters(in: .newlines))\n```"
+            }
+            self.engine.addReply(parts.joined(separator: "\n\n")
+                + "\n\nTo change these, ask Claude, e.g. \"add to CLAUDE.md: always run the tests\".")
+        }
     }
 
     /// Files being copied to the server for a message that is about to go.
@@ -339,7 +454,7 @@ final class ChatController {
         }
         engine.send(text)
         updateRecord {
-            if $0.title == "New chat" { $0.title = chatTitle(from: text) }
+            if $0.title == "New chat", !text.hasPrefix("/") { $0.title = chatTitle(from: text) }
             $0.lastUsed = Date().timeIntervalSince1970
         }
     }

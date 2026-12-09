@@ -8,7 +8,33 @@ final class ChatInputTextView: NSTextView {
     var onHistory: ((Int) -> Bool)?
     var onEscape: (() -> Void)?
 
+    /// The `/` command list is open: its keys (Return, arrows, Escape) are its own.
+    private(set) var completing = false
+
+    /// List the slash commands under the cursor.
+    func completeCommand() {
+        completing = true
+        complete(nil)
+    }
+
+    override func insertCompletion(_ word: String, forPartialWordRange charRange: NSRange,
+                                   movement: Int, isFinal flag: Bool) {
+        super.insertCompletion(word, forPartialWordRange: charRange, movement: movement,
+                               isFinal: flag)
+        if flag { completing = false }
+    }
+
+    // a command is the whole of "/name", slash included
+    override var rangeForUserCompletion: NSRange {
+        let s = string as NSString
+        if s.hasPrefix("/"), !string.contains(" "), !string.contains("\n") {
+            return NSRange(location: 0, length: s.length)
+        }
+        return super.rangeForUserCompletion
+    }
+
     override func keyDown(with event: NSEvent) {
+        if completing { super.keyDown(with: event); return }
         let mods = event.modifierFlags.intersection([.shift, .option, .control, .command])
         let plain = mods.isEmpty && !hasMarkedText()
         switch event.keyCode {
@@ -261,6 +287,11 @@ final class ChatView: ThemedView {
             + "Start a new chat to use another."
         composer.presetChip.toolTip = "What Claude may do without asking"
         composer.presetChip.makeMenu = { [weak self] in self?.presetMenu() }
+        composer.slashCommands = { [weak self] in
+            guard let self else { return [] }
+            return ChatController.appCommands.map(\.name)
+                + ChatServerInfo.shared.commands(self.controller.server).map(\.name)
+        }
         composer.modelChip.makeMenu = { [weak self] in
             guard let self else { return nil }
             return ChatServerInfo.shared.modelMenu(self.controller.server,
@@ -758,6 +789,57 @@ final class ChatView: ThemedView {
             // a new message glides into view; streaming text just follows
             self.scrollToBottom(animated: self.glide)
             self.glide = false
+        }
+    }
+
+    // MARK: - slash commands done by the app
+
+    func openPresetMenu() { composer.presetChip.open() }
+    func openModelMenu() { composer.modelChip.open() }
+
+    /// Claude sessions on this server, to continue one here.
+    func openResumeMenu() {
+        let server = controller.server
+        let info = ChatServerInfo.shared
+        guard let sessions = info.sessions[server.name] else {
+            info.load(server)
+            engine.addNotice("Looking up this server's sessions. Run /resume again in a moment.")
+            return
+        }
+        guard !sessions.isEmpty else {
+            engine.addNotice("No earlier Claude sessions on this server.")
+            return
+        }
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem.heading("Resume a session"))
+        for s in sessions.prefix(20) {
+            let folder = (s.cwd as NSString).lastPathComponent
+            let item = ClosureMenuItem("\(s.title)  ·  \(folder)") {
+                guard let chat = ChatManager.shared.resume(server: server, session: s) else { return }
+                ChatManager.shared.select(chat.record.id)
+            }
+            item.toolTip = s.cwd
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: composer.bounds.height + 4), in: composer)
+    }
+
+    /// The conversation as a Markdown file.
+    func exportConversation() {
+        guard let window else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = controller.title
+            .replacingOccurrences(of: "/", with: "-").prefix(60) + ".md"
+        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+        let text = engine.transcript.markdown
+        panel.beginSheetModal(for: window) { [weak self] r in
+            guard r == .OK, let url = panel.url else { return }
+            do {
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                self?.engine.addNotice("Saved to \(url.path).")
+            } catch {
+                self?.engine.addNotice("Couldn't save: \(error.localizedDescription)", isError: true)
+            }
         }
     }
 

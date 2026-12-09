@@ -28,6 +28,10 @@ final class ChatServerInfo {
     private var modelLists: [String: [ChatModel.Choice]] = [:]
     private var loadingModels: Set<String> = []
 
+    /// Claude Code's slash commands per server, from the same answer.
+    private var commandLists: [String: [ChatModel.Command]] = [:]
+    func commands(_ server: Server) -> [ChatModel.Command] { commandLists[server.name] ?? [] }
+
     /// The server's own list once it has answered; the aliases until then.
     func models(_ server: Server) -> [ChatModel.Choice] {
         modelLists[server.name] ?? ChatModel.choices
@@ -46,6 +50,7 @@ final class ChatServerInfo {
             let list = ChatModel.parseList(out)
             guard !list.isEmpty else { return }
             self.modelLists[slug] = list
+            self.commandLists[slug] = ChatModel.parseCommands(out)
             NotificationCenter.default.post(name: Self.changed, object: nil)
         }
     }
@@ -137,6 +142,11 @@ final class NewChatView: ThemedView {
                 self?.model = $0
                 self?.render()
             }
+        }
+        composer.slashCommands = { [weak self] in
+            guard let server = self?.server else { return [] }
+            return ChatController.appCommands.map(\.name)
+                + ChatServerInfo.shared.commands(server.server).map(\.name)
         }
         composer.serverChip.toolTip = "The server. It follows the project; change it "
             + "to work in a folder on another machine."

@@ -157,6 +157,8 @@ final class ChatComposer: ThemedView, NSTextViewDelegate {
     var onStop: (() -> Void)?
     /// `!` commands for the up arrow, oldest first.
     var shellHistory: (() -> [String])?
+    /// Command names typing `/` offers, without the slash.
+    var slashCommands: (() -> [String])?
 
     /// The project is the main choice; the server follows from it and sits
     /// beside it as a quieter control.
@@ -431,8 +433,22 @@ final class ChatComposer: ThemedView, NSTextViewDelegate {
         return true
     }
 
+    func textView(_ textView: NSTextView, completions words: [String],
+                  forPartialWordRange charRange: NSRange,
+                  indexOfSelectedItem index: UnsafeMutablePointer<Int>?) -> [String] {
+        guard input.string.hasPrefix("/"), let names = slashCommands?() else { return [] }
+        let typed = (input.string as NSString).substring(with: charRange).dropFirst().lowercased()
+        var seen = Set<String>()
+        return names.filter { seen.insert($0).inserted && $0.lowercased().hasPrefix(typed) }
+            .map { "/" + $0 }
+    }
+
     func textDidChange(_ notification: Notification) {
         placeholder.isHidden = !input.string.isEmpty
+        // a "/" on its own opens the command list; it narrows as you type
+        if input.string == "/", slashCommands != nil, !input.completing {
+            DispatchQueue.main.async { [weak self] in self?.input.completeCommand() }
+        }
         guard let lm = input.layoutManager, let tc = input.textContainer else { return }
         lm.ensureLayout(for: tc)
         let wanted = ceil(lm.usedRect(for: tc).height) + 16

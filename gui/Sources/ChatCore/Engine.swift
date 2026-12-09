@@ -387,6 +387,10 @@ public final class ChatEngine {
     }
 
     /// Add something to the list that didn't come from Claude.
+    public func addReply(_ text: String) {
+        emit([transcript.addReply(text)])
+    }
+
     public func addNotice(_ text: String, isError: Bool = false) {
         emit([transcript.addNotice(text, isError: isError)])
     }

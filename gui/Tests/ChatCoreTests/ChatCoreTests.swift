@@ -482,6 +482,24 @@ final class ChatCoreTests: XCTestCase {
         XCTAssertTrue(ChatModel.parseList("not json").isEmpty)
     }
 
+    func testSlashCommandListFromClaudeCode() {
+        let out = """
+        {"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"commands":[{"name":"compact","description":"Free up context","argumentHint":"<instructions>","builtin":true},{"name":"seo-audit","description":"Full audit"},{"name":"__internal","description":"hidden"}],"models":[]}}}
+        """
+        let list = ChatModel.parseCommands(out)
+        XCTAssertEqual(list.map(\.name), ["compact", "seo-audit"])
+        XCTAssertEqual(list[0].argument, "<instructions>")
+        XCTAssertTrue(list[0].builtin)
+        XCTAssertFalse(list[1].builtin)
+    }
+
+    func testTranscriptAsMarkdown() {
+        var t = Transcript()
+        t.addUser("hello")
+        t.addReply("**Status**")
+        XCTAssertEqual(t.markdown, "**You:** hello\n\n**Status**\n")
+    }
+
     // MARK: - permission requests and questions
 
     private let askBash = #"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch a"},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch a"}],"behavior":"allow","destination":"localSettings"}],"tool_use_id":"t1"}}"#

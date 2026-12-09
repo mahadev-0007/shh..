@@ -248,6 +248,27 @@ public struct Transcript {
         return append(.user(id: nextID("u"), text: text))
     }
 
+    /// A reply written by the app, not Claude: what a slash command Claude
+    /// Code can't run here shows instead. Not in the log, as in the terminal.
+    @discardableResult
+    public mutating func addReply(_ text: String) -> Change {
+        append(.assistant(id: nextID("a"), text: text, streaming: false))
+    }
+
+    /// The conversation as markdown, for /export.
+    public var markdown: String {
+        items.compactMap { item -> String? in
+            switch item {
+            case .user(_, let text): return "**You:** " + text
+            case .assistant(_, let text, _): return text
+            case .tool(let c): return "> \(c.name): \(c.summary)"
+            case .shell(let c): return "```\n$ \(c.command)\n\(c.output)\n```"
+            case .notice(_, let text, _): return "_\(text)_"
+            case .prompt: return nil
+            }
+        }.joined(separator: "\n\n") + "\n"
+    }
+
     @discardableResult
     public mutating func addNotice(_ text: String, isError: Bool = false) -> Change {
         append(.notice(id: nextID("n"), text: text, isError: isError))
