@@ -494,9 +494,13 @@ public struct Transcript {
             return changes
 
         case .conversationReset:
+            // /clear: Claude Code starts a new session, so the screen starts
+            // over too, as it does in the terminal (the log keeps the old lines)
             if !allTasks.isEmpty { allTasks = []; tasksVersion += 1 }
-            return finishBackgroundAgents()
-                + [addNotice("Conversation cleared. Claude starts fresh from here and no longer remembers what is above.")]
+            items = []
+            streaming = [:]
+            lastDeniedTools = []
+            return [addNotice("Conversation cleared. Claude starts fresh from here.")]
 
         case .compacted(let before, let after):
             var text = "Conversation compacted."

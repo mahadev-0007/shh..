@@ -285,7 +285,7 @@ final class ChatView: ThemedView {
         queueStrip.isHidden = true
 
         hint.stringValue = "Return sends · Shift-Return adds a line · !command runs in "
-            + "a fresh shell in the project folder"
+            + "a fresh shell in the project folder · /clear starts over"
         hint.alignment = .center
         hint.font = Fonts.micro
         hint.textColor = Text.muted

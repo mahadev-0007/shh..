@@ -115,8 +115,11 @@ final class ChatCoreTests: XCTestCase {
         func notices() -> [String] {
             t.items.compactMap { if case .notice(_, let s, _) = $0 { return s } else { return nil } }
         }
+        t.addUser("an earlier message")
         t.addUser("/clear")
         try feed(#"{"type":"conversation_reset","new_conversation_id":"c2","trigger":"clear"}"#)
+        // the screen starts over: only the notice is left
+        XCTAssertEqual(t.items.count, 1)
         try feed(#"{"type":"system","subtype":"init","session_id":"s2","model":"m","tools":[]}"#)
         try feed(#"{"type":"result","subtype":"success","is_error":false,"result":"","session_id":"s2"}"#)
         XCTAssertEqual(t.sessionID, "s2")
