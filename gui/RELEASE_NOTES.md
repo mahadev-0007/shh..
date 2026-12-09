@@ -1,11 +1,15 @@
-# shh 1.5.0
+# shh 1.5.1
 
-Tables in chat look like tables, and busy chats are easy to spot.
+Every slash command works in chat.
 
-- **Tables are drawn as tables.** A table in Claude's reply has a header row,
-  a line between rows, and text that wraps inside its column instead of
-  breaking the whole layout. Bold, code and links show inside cells, and
-  Copy gives you the table as markdown.
-- **Working chats show a spinner.** In the chat list, a chat where Claude is
-  working, or still has agents running in the background, shows a spinner and
-  "Working…"; one waiting for your answer shows an amber dot.
+- **Type / to see every command.** The message box lists Claude Code's
+  commands, your skills and plugins included, and narrows as you type.
+- **Commands that only worked in Claude's terminal now work here.** /help
+  lists the commands, /status shows this chat's server, folder, session,
+  model and permissions, /permissions and /model open their menus, /resume
+  continues an earlier session from the server, /export saves the chat as a
+  Markdown file, and /memory shows the CLAUDE.md files Claude reads.
+- **/model and /rename update the app too.** The model chip and the chat's
+  name follow what you typed.
+- **/clear clears the screen.** Claude already started fresh; now the old
+  messages go too, as in the terminal.
