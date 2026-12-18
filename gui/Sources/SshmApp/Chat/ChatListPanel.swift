@@ -233,7 +233,7 @@ final class ChatListPanel: NSView {
                 else if live.isBusy { activity = .working }
                 else if case .disconnected = live.engine.state { activity = .offline }
             }
-            let folder = (r.projectDir as NSString).lastPathComponent
+            let folder = PowerShell.lastComponent(r.projectDir)
             let place = (serverFilter == nil ? "\(server) · " : "") + folder
             let detail: String
             switch activity {
@@ -261,7 +261,7 @@ final class ChatListPanel: NSView {
                     remote[s.sessionID] = s
                     out.append(ChatListEntry(
                         kind: .remote, id: s.sessionID, title: s.title,
-                        detail: "\((s.cwd as NSString).lastPathComponent) · \(chatAgo(s.modified))"))
+                        detail: "\(PowerShell.lastComponent(s.cwd)) · \(chatAgo(s.modified))"))
                 }
             }
         }

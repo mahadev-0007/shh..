@@ -95,7 +95,8 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
         Theme.apply(to: terminal, hue: spec.accent)
         terminal.uploadTarget = { [weak self] in
             guard let self, self.state == .running else { return nil }
-            return (self.controlPath, self.server.target)
+            return (self.controlPath, self.server.target,
+                    ServerCapabilities.isWindows(self.server))
         }
         terminal.onStatus = { [weak self] text, isError in
             self?.onImageStatus?(text, isError)
@@ -130,7 +131,31 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
         launch()
     }
 
+    /// Set by `terminate`, so an answer that arrives afterwards starts nothing.
+    private var terminated = false
+    private var askingOS = false
+
     private func launch() {
+        state = .connecting
+        // The remote command is sh on most servers and PowerShell on Windows,
+        // so the first connection to a server asks which it is. The answer is
+        // remembered; every later launch goes straight through.
+        let sendsScript = spec.path?.isEmpty == false || spec.agent?.command.isEmpty == false
+        if sendsScript, ServerCapabilities.os(server) == nil {
+            guard !askingOS else { return }
+            askingOS = true
+            ServerCapabilities.resolveOS(server, controlPath: controlPath) { [weak self] _ in
+                guard let self else { return }
+                self.askingOS = false
+                guard !self.terminated, self.state == .connecting else { return }
+                self.connect()
+            }
+            return
+        }
+        connect()
+    }
+
+    private func connect() {
         state = .connecting
         lastLaunch = Date()
         let wasRetrying = attempt > 0
@@ -158,8 +183,9 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
         // A remote command needs an explicit pty: without -t, full-screen agents
         // like claude and codex either refuse to start or render garbage.
         tmuxName = durableName
+        let windows = ServerCapabilities.isWindows(server)
         if let script = Shell.remoteScript(path: spec.path, agent: spec.agent,
-                                           durableName: tmuxName) {
+                                           durableName: tmuxName, windows: windows) {
             args += ["-t", server.target, script]
         } else {
             args.append(server.target)
@@ -360,6 +386,7 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
     }
 
     func terminate() {
+        terminated = true
         retryWork?.cancel(); retryWork = nil
         countdown?.invalidate(); countdown = nil
         cleanupFifo()

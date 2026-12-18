@@ -89,6 +89,18 @@ enum ChatAttachments {
                     DispatchQueue.main.async { completion(.failure(Failure.unreadable(name))) }
                     return
                 }
+                if RemoteClaude.isWindows(server) {
+                    windowsUpload(url, name: name, folder: folder, server: server) { result in
+                        switch result {
+                        case .failure(let e):
+                            completion(.failure(Failure.remote(e.localizedDescription)))
+                        case .success(let path):
+                            paths.append(path)
+                            next(i + 1)
+                        }
+                    }
+                    return
+                }
                 let q = ShellQuote.quote(name)
                 let script = "d=\"$HOME/.sshclaude/uploads/\(folder)\"; mkdir -p \"$d\" && "
                            + "cat > \"$d\"/\(q) && printf '%s' \"$d\"/\(q)"
@@ -108,6 +120,34 @@ enum ChatAttachments {
             }
         }
         next(0)
+    }
+
+    /// sshd on Windows stalls on a large stdin, so a file goes there over sftp:
+    /// make the folder, then `put` into it on the same shared connection.
+    private static func windowsUpload(_ url: URL, name: String, folder: String, server: Server,
+                                      completion: @escaping (Result<String, Error>) -> Void) {
+        let make = PowerShell.utility(
+            "$d=Join-Path $HOME \(PowerShell.quote(".sshclaude\\uploads\\" + folder));"
+            + "[IO.Directory]::CreateDirectory($d)|Out-Null;[Console]::Out.Write($d)")
+        ChatSSH.run(server: server, command: make) { made in
+            let dir: String
+            switch made {
+            case .failure(let e): completion(.failure(e)); return
+            case .success(let out):
+                dir = out.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !dir.isEmpty else { completion(.failure(Failure.remote(""))); return }
+            }
+            let shared = AppModel.shared.settings.shareConnectionPerServer
+            let args = ["-P", server.port]
+                + RemoteExec.options(for: server, controlPath: RemoteExec.controlPath(for: server),
+                                     master: shared)
+                + ["-b", "-", server.target]
+            let put = "put \(RemoteFiles.sftpQuote(url.path)) "
+                + RemoteFiles.sftpQuote(PowerShell.slashPath(dir) + "/" + name) + "\n"
+            RemoteExec.run(Tools.sftp, args: args, password: nil, input: Data(put.utf8)) { sent in
+                completion(sent.map { _ in dir + "\\" + name })
+            }
+        }
     }
 
     /// The message as the agent gets it: what was typed, then where the files are.

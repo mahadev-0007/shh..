@@ -1,3 +1,4 @@
+import ChatCore
 import Foundation
 
 enum Env {
@@ -53,7 +54,15 @@ enum Shell {
     /// fully quoted and carries a PATH-check hint, which is right to send but
     /// unreadable on screen.
     static func preview(target: String, path: String?, agent: AgentDef?,
-                        durable: Bool = false) -> String {
+                        durable: Bool = false, windows: Bool = false) -> String {
+        if windows {
+            var lines: [String] = []
+            if let p = path, !p.isEmpty { lines.append("cd \(PowerShell.nativePath(p))") }
+            let command = (agent?.command ?? "").trimmingCharacters(in: .whitespaces)
+            if !command.isEmpty { lines.append(command) }
+            let run = lines.isEmpty ? "" : "\n  powershell: " + lines.joined(separator: "; ")
+            return "ssh -t \(target)" + run
+        }
         var inner: [String] = []
         if let p = path, !p.isEmpty { inner.append("cd \(p)") }
         let command = (agent?.command ?? "").trimmingCharacters(in: .whitespaces)
@@ -116,6 +125,41 @@ enum Shell {
     /// Where tmux lives when it isn't on a bare PATH (Homebrew, MacPorts, local).
     static let tmuxPaths = "/opt/homebrew/bin/tmux /usr/local/bin/tmux /opt/local/bin/tmux"
 
+    /// The same job on a Windows server, in PowerShell: go to the folder, say
+    /// so if the agent isn't installed, run it, and leave a prompt behind when
+    /// the agent is set to keep the shell. There is no tmux there, so nothing
+    /// to wrap, and PATH comes from the registry, so no login shell either.
+    static func windowsScript(path: String?, agent: AgentDef?) -> String? {
+        var lines: [String] = []
+        let keep = agent?.keepShell ?? true
+        if let p = path, !p.isEmpty {
+            guard isSafe(p) else { return nil }
+            // a failed cd must not run the agent somewhere else: stop there,
+            // at a prompt when the agent keeps its shell, so the reason stays
+            // on screen
+            lines.append("try { Set-Location -LiteralPath \(PowerShell.pathExpr(p)) -ErrorAction Stop } "
+                       + "catch { Write-Host $_.Exception.Message -ForegroundColor Red; "
+                       + (keep ? "return" : "exit 1") + " }")
+        }
+        let command = (agent?.command ?? "").trimmingCharacters(in: .whitespaces)
+        if !command.isEmpty {
+            guard isSafe(command) else { return nil }
+            if let exe = command.split(separator: " ").first.map(String.init),
+               !exe.hasPrefix("$"), !exe.hasPrefix("&"), !exe.contains("=") {
+                let hint = "\(exe) isn't on the PATH of this server. Install it there, "
+                    + "or give its full path in Settings > Agents."
+                lines.append("if (-not (Get-Command \(PowerShell.quote(exe)) -ErrorAction SilentlyContinue)) "
+                           + "{ Write-Host \(PowerShell.quote(hint)) -ForegroundColor Yellow }")
+            }
+            lines.append(command)
+            if !keep { lines.append("exit $LASTEXITCODE") }
+        }
+        guard !lines.isEmpty else { return nil }
+        // -NoExit is "drop to a prompt afterwards"; the profile loads, as it
+        // would in a window opened on the machine itself
+        return PowerShell.command(lines.joined(separator: "\n"), flags: keep ? ["-NoExit"] : [])
+    }
+
     /// The single remote-command argv element handed to `ssh -t`.
     ///
     /// ssh joins everything after the target with spaces and feeds the result to
@@ -124,7 +168,8 @@ enum Shell {
     /// `codex` and friends are usually nvm/asdf-managed and are not on the
     /// default non-interactive PATH.
     static func remoteScript(path: String?, agent: AgentDef?,
-                             durableName: String? = nil) -> String? {
+                             durableName: String? = nil, windows: Bool = false) -> String? {
+        if windows { return windowsScript(path: path, agent: agent) }
         var inner: [String] = []
 
         if let p = path, !p.isEmpty {

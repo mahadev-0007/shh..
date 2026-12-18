@@ -136,7 +136,7 @@ public final class DirectTransport: ChatTransport {
         close(endRemote: true)
         var l = launch()
         l.resume = resume
-        let c = makeChannel(ClaudeCommand.loginWrap(ClaudeCommand.script(l)))
+        let c = makeChannel(ClaudeCommand.launchCommand(l))
         out = LineBuffer(); err = LineBuffer()
         c.onStdout = { [weak self, weak c] data in
             guard let self, self.channel === c else { return }
@@ -506,6 +506,12 @@ public final class ChatEngine {
     }
 
     static func explain(exit code: Int32, stderr: [String]) -> String {
+        // a Windows server can't return the code itself, so it writes it down
+        var code = code
+        if let line = stderr.last(where: { $0.hasPrefix(ClaudeCommand.exitMarker) }),
+           let c = Int32(line.dropFirst(ClaudeCommand.exitMarker.count)
+                             .trimmingCharacters(in: .whitespaces)) { code = c }
+        let stderr = stderr.filter { !$0.hasPrefix(ClaudeCommand.exitMarker) }
         switch code {
         case ClaudeCommand.exitNoSuchDir:
             return "That folder doesn't exist on the server."

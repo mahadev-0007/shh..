@@ -1,5 +1,11 @@
 import Foundation
 
+/// What kind of machine is on the far side. It decides the language every
+/// remote script is written in.
+enum RemoteOS: String {
+    case posix, windows
+}
+
 /// What a server can do, discovered once and remembered for the session.
 ///
 /// Durable sessions need tmux on the far side. Rather than assume it, probe on
@@ -9,43 +15,107 @@ enum ServerCapabilities {
     private static var tmux: [String: Bool] = [:]
     private static var probing: Set<String> = []
 
+    // MARK: - operating system
+
+    private static var systems: [String: RemoteOS] = [:]
+    private static var waiting: [String: [(RemoteOS?) -> Void]] = [:]
+    private static let defaultsKey = "serverOS"
+
+    /// nil until the server has been asked once. The answer is kept between
+    /// runs, so only the very first connection to a server waits for it.
+    static func os(_ server: Server) -> RemoteOS? {
+        let k = key(server)
+        if let known = systems[k] { return known }
+        let saved = (UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String])?[k]
+        let os = saved.flatMap(RemoteOS.init(rawValue:))
+        if let os { systems[k] = os }
+        return os
+    }
+
+    static func isWindows(_ server: Server) -> Bool { os(server) == .windows }
+
+    private static func remember(_ os: RemoteOS, for server: Server) {
+        let k = key(server)
+        guard systems[k] != os else { return }
+        systems[k] = os
+        var all = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
+        all[k] = os.rawValue
+        UserDefaults.standard.set(all, forKey: defaultsKey)
+    }
+
+    /// `cmd /c ver` is the one question both families answer differently and
+    /// harmlessly: Windows prints its version under cmd.exe and PowerShell
+    /// alike, and everything else has no `cmd` to run.
+    private static let osProbe = "cmd /c ver"
+
+    private static func read(_ result: Result<String, Error>) -> RemoteOS? {
+        switch result {
+        case .success(let out):
+            return out.contains("Windows") ? .windows : .posix
+        case .failure(let e):
+            // 255 is ssh itself failing: nothing was learned about the server
+            if case RemoteExec.RemoteError.exited(let code, _) = e, code != 255 { return .posix }
+            return nil
+        }
+    }
+
+    /// The server's system: at once when known, otherwise after asking it.
+    /// Calls back on the main queue, with nil when it could not be reached.
+    static func resolveOS(_ server: Server, controlPath: String? = nil,
+                          completion: @escaping (RemoteOS?) -> Void) {
+        if let known = os(server) { completion(known); return }
+        let k = key(server)
+        if waiting[k] != nil { waiting[k]?.append(completion); return }
+        waiting[k] = [completion]
+        // ControlMaster=no: ride a connection that is already up, but don't
+        // become the master, so a session opened next owns its own link
+        let args = ["-p", server.port]
+            + RemoteExec.options(for: server,
+                                 controlPath: controlPath ?? RemoteExec.controlPath(for: server),
+                                 master: false)
+            + [server.target, osProbe]
+        RemoteExec.run(Tools.ssh, args: args, password: server.password) { result in
+            let found = read(result)
+            if let found { remember(found, for: server) }
+            let callbacks = waiting.removeValue(forKey: k) ?? []
+            callbacks.forEach { $0(found) }
+        }
+    }
+
+    // MARK: - tmux
+
     /// nil while unknown — callers should treat unknown as "probably yes" and
     /// let the remote script degrade gracefully, rather than block on a probe.
     static func hasTmux(_ server: Server) -> Bool? {
-        tmux[key(server)]
+        isWindows(server) ? false : tmux[key(server)]
     }
 
+    /// Run once a session is up, over its control socket. Checks the system
+    /// again as well: a remembered answer goes stale when a machine is rebuilt.
     static func probe(_ server: Server, controlPath: String) {
         let k = key(server)
         guard tmux[k] == nil, !probing.contains(k) else { return }
         probing.insert(k)
 
-        DispatchQueue.global(qos: .utility).async {
-            let p = Process()
-            let out = Pipe()
-            p.executableURL = URL(fileURLWithPath: Tools.ssh)
-            // ride the session's existing master: no second handshake
-            p.arguments = ["-S", controlPath, "-o", "BatchMode=yes",
-                           server.target,
-                           // same search as the session wrapper, so the two agree
-                           "sh -c " + Shell.quote("command -v tmux >/dev/null 2>&1 && echo yes && exit; "
-                               + "for c in \(Shell.tmuxPaths); do [ -x \"$c\" ] && echo yes && exit; done; "
-                               + "echo no")]
-            p.standardOutput = out
-            p.standardError = FileHandle.nullDevice
-            var found = false
-            if (try? p.run()) != nil {
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
-                found = String(data: data, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) == "yes"
+        let mux = ["-S", controlPath, "-o", "BatchMode=yes", server.target]
+        RemoteExec.run(Tools.ssh, args: mux + [osProbe], password: nil) { result in
+            if let found = read(result) { remember(found, for: server) }
+            guard os(server) != .windows else {
+                probing.remove(k)
+                tmux[k] = false
+                return
             }
-            DispatchQueue.main.async {
+            // same search as the session wrapper, so the two agree
+            let script = "command -v tmux >/dev/null 2>&1 && echo yes && exit; "
+                + "for c in \(Shell.tmuxPaths); do [ -x \"$c\" ] && echo yes && exit; done; "
+                + "echo no"
+            RemoteExec.run(Tools.ssh, args: mux + ["sh -c " + Shell.quote(script)],
+                           password: nil) { result in
                 probing.remove(k)
                 // a failed probe proves nothing about tmux, only about the
                 // socket, so don't cache a negative in that case
-                if found { tmux[k] = true }
-                else if p.terminationStatus == 0 { tmux[k] = false }
+                guard case .success(let out) = result else { return }
+                tmux[k] = out.trimmingCharacters(in: .whitespacesAndNewlines) == "yes"
             }
         }
     }

@@ -124,6 +124,8 @@ public final class DurableTransport: ChatTransport {
 
     public func open(resume: String?) {
         if let direct { direct.open(resume: resume); return }
+        // tmux is what keeps Claude Code alive, and Windows has none
+        if launch().windows { fallBack(resume: resume); return }
         // a restart ends the old Claude Code first; starting before that is
         // done would attach to it again, with its old flags
         if killing {
@@ -163,6 +165,7 @@ public final class DurableTransport: ChatTransport {
 
     public func attachIfRunning(_ done: @escaping (Bool) -> Void) {
         guard direct == nil, !isOpen else { done(isOpen); return }
+        if launch().windows { done(false); return }
         // This is only a look. It must not count as "open": a message sent
         // while it is under way has to start Claude Code, not sit in the queue
         // behind a probe that will answer "nothing running". If that happens,

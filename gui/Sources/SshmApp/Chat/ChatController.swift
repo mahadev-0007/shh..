@@ -63,7 +63,9 @@ final class ChatController {
             ClaudeLaunch(projectDir: dir,
                          preset: store.workspace(server: slug, projectDir: dir).preset,
                          model: ChatDev.model
-                            ?? store.workspace(server: slug, projectDir: dir).model)
+                            ?? store.workspace(server: slug, projectDir: dir).model,
+                         // read at every start, by which time it is known
+                         windows: RemoteClaude.isWindows(server))
         }
         let makeChannel: (String) -> ProcessChannel = {
             ChatSSH.channel(server: server, command: $0)
@@ -71,7 +73,9 @@ final class ChatController {
         // With durable sessions on, Claude Code runs inside tmux on the server
         // and survives a dropped connection. A chat keeps whichever mode it
         // was created in, so its saved line count stays meaningful.
-        durable = record.durable ?? AppModel.shared.settings.durableSessions
+        // Windows has no tmux, so a chat there is always a direct one.
+        durable = (record.durable ?? AppModel.shared.settings.durableSessions)
+            && !RemoteClaude.isWindows(server)
         let transport: ChatTransport
         var durableTransport: DurableTransport?
         if durable {
@@ -327,14 +331,24 @@ final class ChatController {
     /// The memory files Claude Code loads for this folder. Changing them is
     /// a job for Claude ("add to CLAUDE.md: …") or the terminal.
     private func showMemory() {
+        let windows = RemoteClaude.isWindows(server)
         let dir = ShellQuote.path(record.projectDir)
+        let windowsCommand = PowerShell.utility(
+            "$d=\(PowerShell.pathExpr(record.projectDir));"
+            + "foreach($f in @((Join-Path $HOME '.claude\\CLAUDE.md'),(Join-Path $d 'CLAUDE.md'),"
+            + "(Join-Path $d 'CLAUDE.local.md'))){if(Test-Path -LiteralPath $f -PathType Leaf){"
+            + "$t=[IO.File]::ReadAllText($f);if($t.Length -gt 20000){$t=$t.Substring(0,20000)};"
+            + "[Console]::Out.Write([string][char]1+$f+\"`n\"+$t+\"`n\")}}")
         let script = "for f in \"$HOME/.claude/CLAUDE.md\" \(dir)/CLAUDE.md \(dir)/CLAUDE.local.md; do "
             + "[ -f \"$f\" ] && { printf '\\001%s\\n' \"$f\"; head -c 20000 \"$f\"; echo; }; done; true"
-        ChatSSH.run(server: server, command: ClaudeCommand.loginWrap(script)) { [weak self] result in
+        ChatSSH.run(server: server,
+                    command: windows ? windowsCommand : ClaudeCommand.loginWrap(script)) {
+            [weak self] result in
             guard let self else { return }
-            guard case .success(let out) = result else {
+            guard case .success(let raw) = result else {
                 self.engine.addNotice("Couldn't read the memory files.", isError: true); return
             }
+            let out = PowerShell.clean(raw)
             let files = out.components(separatedBy: "\u{1}").filter { !$0.isEmpty }
             guard !files.isEmpty else {
                 self.engine.addReply("No CLAUDE.md here yet. Ask Claude to create one, "
@@ -555,7 +569,8 @@ final class ChatController {
 
         let channel = ChatSSH.channel(
             server: server,
-            command: ClaudeCommand.shellCommand(command, projectDir: record.projectDir))
+            command: ClaudeCommand.shellCommand(command, projectDir: record.projectDir,
+                                                windows: RemoteClaude.isWindows(server)))
         // stdout and stderr interleave into one card, as they would in a terminal
         var pending = Data()
         let feed: (Data) -> Void = { [weak self] data in
@@ -618,7 +633,9 @@ final class ChatController {
     func stopShell(id: String) {
         engine.updateShell(id: id) { $0.stopped = true }
         if let pid = shellPIDs[id], pid.allSatisfy(\.isNumber) {
-            ChatSSH.run(server: server, command: ClaudeCommand.killCommand(pid: pid)) { _ in }
+            ChatSSH.run(server: server,
+                        command: ClaudeCommand.killCommand(
+                            pid: pid, windows: RemoteClaude.isWindows(server))) { _ in }
         }
         shells[id]?.terminate()
     }

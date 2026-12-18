@@ -26,6 +26,14 @@ public enum ChatModel {
         + "\"request\":{\"subtype\":\"initialize\"}}' | "
         + "claude -p --input-format stream-json --output-format stream-json --verbose 2>/dev/null"
 
+    /// The same question, asked of a Windows server.
+    public static let windowsListScript =
+        PowerShell.prelude + PowerShell.pathFallback + "Set-Location $env:TEMP;"
+        + "'{\"type\":\"control_request\",\"request_id\":\"models\","
+        + "\"request\":{\"subtype\":\"initialize\"}}' | "
+        + "& claude -p --input-format stream-json --output-format stream-json --verbose 2>$null;"
+        + "exit 0"
+
     /// The body of the `initialize` answer in that output.
     private static func initializeBody(_ output: String) -> [String: Any]? {
         for line in output.split(separator: "\n") {

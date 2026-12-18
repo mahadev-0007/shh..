@@ -25,6 +25,8 @@ enum RemoteSessions {
     /// running, is an empty list rather than an error.
     static func list(server: Server, projects: [Project],
                      completion: @escaping (Result<[BackgroundSession], Error>) -> Void) {
+        // no tmux on Windows, so nothing of ours can be running there
+        if ServerCapabilities.isWindows(server) { completion(.success([])); return }
         let script = findTmux + "[ -n \"$t\" ] || exit 0; "
             + "\"$t\" list-sessions -F "
             + "'#{session_name}|#{session_created}|#{session_activity}|#{session_attached}' "
@@ -40,6 +42,7 @@ enum RemoteSessions {
     /// Kill one session by exact name. Already gone counts as success.
     static func kill(server: Server, name: String, controlPath: String? = nil,
                      completion: @escaping (Result<Void, Error>) -> Void) {
+        if ServerCapabilities.isWindows(server) { completion(.success(())); return }
         let target = Shell.quote("=" + name)
         let script = findTmux + "[ -n \"$t\" ] || exit 0; "
             + "\"$t\" has-session -t \(target) 2>/dev/null || exit 0; "

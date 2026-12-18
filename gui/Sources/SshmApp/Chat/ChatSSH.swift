@@ -81,15 +81,39 @@ enum RemoteClaude {
     /// Is Claude Code on the PATH of a login shell, and is tmux there?
     static func check(_ server: Server,
                       completion: @escaping (Result<ClaudeHost, Error>) -> Void) {
+        os(server) { windows in check(server, windows: windows, completion: completion) }
+    }
+
+    /// What the server runs decides which script it is sent. Known at once
+    /// after the first time; the development stand-in is always a local sh.
+    static func os(_ server: Server, _ then: @escaping (_ windows: Bool) -> Void) {
+        if ChatDev.localShell { then(false); return }
+        ServerCapabilities.resolveOS(server) { then($0 == .windows) }
+    }
+
+    static func isWindows(_ server: Server) -> Bool {
+        !ChatDev.localShell && ServerCapabilities.isWindows(server)
+    }
+
+    private static func check(_ server: Server, windows: Bool,
+                              completion: @escaping (Result<ClaudeHost, Error>) -> Void) {
         let script = "\(ClaudeCommand.pathFallback); "
             + "c=$(command -v claude 2>/dev/null); printf 'claude=%s\\n' \"$c\"; "
             + "[ -n \"$c\" ] && printf 'version=%s\\n' \"$(claude --version 2>/dev/null | head -n 1)\"; "
             + "printf 'tmux=%s\\n' \"$(command -v tmux 2>/dev/null)\"; "
             + "printf 'home=%s\\n' \"$HOME\""
-        ChatSSH.run(server: server, command: ClaudeCommand.loginWrap(script)) { result in
+        let command = windows
+            ? PowerShell.utility(
+                PowerShell.pathFallback
+                + "$c=(Get-Command claude -ErrorAction SilentlyContinue|Select-Object -First 1).Source;"
+                + "\"claude=$c\";"
+                + "if($c){'version='+(& claude --version 2>$null|Select-Object -First 1)};"
+                + "'tmux=';\"home=$HOME\"")
+            : ClaudeCommand.loginWrap(script)
+        ChatSSH.run(server: server, command: command) { result in
             completion(result.map { out in
                 var host = ClaudeHost()
-                for line in out.split(separator: "\n") {
+                for line in PowerShell.clean(out).split(separator: "\n") {
                     guard let eq = line.firstIndex(of: "=") else { continue }
                     let value = String(line[line.index(after: eq)...])
                     switch line[..<eq] {
@@ -114,6 +138,33 @@ enum RemoteClaude {
     /// the session id are read from inside each file instead.
     static func sessions(_ server: Server,
                          completion: @escaping (Result<[RemoteSession], Error>) -> Void) {
+        os(server) { windows in
+            guard windows else { posixSessions(server, completion: completion); return }
+            ChatSSH.run(server: server, command: windowsSessions) { result in
+                completion(result.map { parseSessions(PowerShell.clean($0)) })
+            }
+        }
+    }
+
+    /// The same five columns as the sh version, read with .NET regexes: the
+    /// file, its time, and the matches for the folder, the title and the
+    /// first message.
+    private static let windowsSessions: String = {
+        let str = #"([^"\\]|\\.)"#
+        return PowerShell.utility(
+            "$p=Join-Path $HOME '.claude\\projects';if(-not(Test-Path -LiteralPath $p)){exit 0};"
+            + "$e=[datetime]'1970-01-01';"
+            + "Get-ChildItem -Path (Join-Path $p '*\\*.jsonl')|Sort-Object LastWriteTimeUtc -Descending|"
+            + "Select-Object -First 150|%{$t=[IO.File]::ReadAllText($_.FullName);"
+            + "$c=[regex]::Match($t,'\"cwd\":\"\(str)*\"').Value;"
+            + "$a=[regex]::Match($t,'\"aiTitle\":\"\(str)*\"','RightToLeft').Value;"
+            + "$m=[regex]::Match($t,'\"role\":\"user\",\"content\":(\\[\\{\"type\":\"text\",\"text\":)?\"\(str){0,100}').Value;"
+            + "\"{0}`t{1}`t{2}`t{3}`t{4}\" -f ($_.Directory.Name+'/'+$_.Name),"
+            + "[long]($_.LastWriteTimeUtc-$e).TotalSeconds,$c,$a,$m}")
+    }()
+
+    private static func posixSessions(_ server: Server,
+                                      completion: @escaping (Result<[RemoteSession], Error>) -> Void) {
         let str = #"([^"\\]|\\.)"#
         let script = "cd \"$HOME/.claude/projects\" 2>/dev/null || exit 0; "
             + "ls -t */*.jsonl 2>/dev/null | head -n 150 | while IFS= read -r f; do "
@@ -133,6 +184,8 @@ enum RemoteClaude {
     /// except `keeping`. Calls back with how many were removed.
     static func cleanUp(_ server: Server, only: [String]? = nil, keeping: [String] = [],
                         completion: @escaping (Result<Int, Error>) -> Void) {
+        // those folders belong to tmux-backed chats, which Windows never has
+        if isWindows(server) { completion(.success(0)); return }
         let ids: (String) -> String = { $0.lowercased().filter { $0.isHexDigit || $0 == "-" } }
         let keep = keeping.map(ids).joined(separator: " ")
         let list = only.map { $0.map(ids).joined(separator: " ") }

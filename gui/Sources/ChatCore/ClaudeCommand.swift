@@ -90,11 +90,14 @@ public struct ClaudeLaunch: Equatable {
     public var extraAllowedTools: [String]
     /// A model alias or full name; nil leaves it to the server's settings.
     public var model: String?
+    /// The server runs Windows: the script is PowerShell, not sh.
+    public var windows: Bool
 
     public init(projectDir: String, resume: String? = nil,
                 preset: PermissionPreset = .acceptEdits, extraAllowedTools: [String] = [],
-                model: String? = nil) {
+                model: String? = nil, windows: Bool = false) {
         self.model = model
+        self.windows = windows
         self.projectDir = projectDir
         self.resume = resume
         self.preset = preset
@@ -119,8 +122,9 @@ public enum ClaudeCommand {
                      // preset doesn't cover comes to the app as a request, and
                      // so do Claude's own questions (AskUserQuestion).
                      "--permission-prompt-tool", "stdio"]
-        if let r = l.resume, !r.isEmpty { parts += ["--resume", ShellQuote.quote(r)] }
-        if let m = l.model, !m.isEmpty { parts += ["--model", ShellQuote.quote(m)] }
+        let quote: (String) -> String = l.windows ? PowerShell.quote : ShellQuote.quote
+        if let r = l.resume, !r.isEmpty { parts += ["--resume", quote(r)] }
+        if let m = l.model, !m.isEmpty { parts += ["--model", quote(m)] }
 
         var allowed = l.extraAllowedTools
         switch l.preset {
@@ -142,7 +146,7 @@ public enum ClaudeCommand {
         // --allowedTools takes every argument after it, so it goes last
         if !allowed.isEmpty {
             parts.append("--allowedTools")
-            parts += allowed.map(ShellQuote.quote)
+            parts += allowed.map(quote)
         }
         return parts.joined(separator: " ")
     }
@@ -152,6 +156,25 @@ public enum ClaudeCommand {
         "\(pathFallback); cd -- \(ShellQuote.path(l.projectDir)) || exit 97; "
             + "command -v claude >/dev/null 2>&1 || exit 98; "
             + "exec \(claudeArgs(l))"
+    }
+
+    /// The PowerShell script that does the same on a Windows server. The exit
+    /// codes don't survive the trip (see `PowerShell.utility`), so each is
+    /// also written to stderr as `shh-exit:<code>`.
+    public static func windowsScript(_ l: ClaudeLaunch) -> String {
+        PowerShell.prelude + PowerShell.pathFallback
+            + "try{Set-Location -LiteralPath \(PowerShell.pathExpr(l.projectDir)) -ErrorAction Stop}"
+            + "catch{[Console]::Error.WriteLine('\(exitMarker)\(exitNoSuchDir)');exit \(exitNoSuchDir)};"
+            + "if(-not(Get-Command claude -ErrorAction SilentlyContinue))"
+            + "{[Console]::Error.WriteLine('\(exitMarker)\(exitNoClaude)');exit \(exitNoClaude)};"
+            + "& \(claudeArgs(l));exit $LASTEXITCODE"
+    }
+
+    public static let exitMarker = "shh-exit:"
+
+    /// The remote command line that starts Claude Code for a chat.
+    public static func launchCommand(_ l: ClaudeLaunch) -> String {
+        l.windows ? PowerShell.command(windowsScript(l)) : loginWrap(script(l))
     }
 
     /// Wrap a POSIX script so it runs with the PATH of the user's login shell.
@@ -169,15 +192,29 @@ public enum ClaudeCommand {
     /// The first line of output is `\u{1}shh-pid:<pid>`: closing a channel
     /// that has no pty does not reliably stop what is running on the far side,
     /// so Stop also kills that process group.
-    public static func shellCommand(_ command: String, projectDir: String) -> String {
-        loginWrap("\(pathFallback); cd -- \(ShellQuote.path(projectDir)) || exit 97; "
+    public static func shellCommand(_ command: String, projectDir: String,
+                                    windows: Bool = false) -> String {
+        if windows {
+            // typed by the user, so it is PowerShell there; a line of its own
+            // keeps a trailing comment from swallowing the exit
+            return PowerShell.command(
+                PowerShell.prelude + PowerShell.pathFallback
+                + "try{Set-Location -LiteralPath \(PowerShell.pathExpr(projectDir)) -ErrorAction Stop}"
+                + "catch{[Console]::Error.WriteLine(\"That folder doesn't exist on the server.\");"
+                + "exit \(exitNoSuchDir)};"
+                + "[Console]::Out.Write([string][char]1+'shh-pid:'+$PID+\"`n\");"
+                + "\(command)\nexit $LASTEXITCODE")
+        }
+        return loginWrap("\(pathFallback); cd -- \(ShellQuote.path(projectDir)) || exit 97; "
                 + "printf '\\001shh-pid:%s\\n' \"$$\"; \(command)")
     }
 
     public static let pidMarker = "\u{1}shh-pid:"
 
     /// Stop a command started by `shellCommand`, children included.
-    public static func killCommand(pid: String) -> String {
+    public static func killCommand(pid: String, windows: Bool = false) -> String {
+        // taskkill is a program, so cmd.exe and PowerShell both take this as is
+        if windows { return "taskkill /PID \(pid.filter(\.isNumber)) /T /F" }
         let p = ShellQuote.quote(pid)
         return "kill -TERM -- -\(p) 2>/dev/null || kill -TERM \(p) 2>/dev/null; true"
     }

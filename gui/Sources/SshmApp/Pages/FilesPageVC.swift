@@ -1,4 +1,5 @@
 import AppKit
+import ChatCore
 import UniformTypeIdentifiers
 
 /// An SFTP file browser for one server: browse, upload, download, rename,
@@ -335,8 +336,9 @@ final class FilesPageVC: PageViewController, NavigatingPage,
         a.beginSheetModal(for: w) { [weak self] r in
             guard r == .alertFirstButtonReturn else { return }
             let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+            let windows = self.map { ServerCapabilities.isWindows($0.server.server) } ?? false
             guard !name.isEmpty, name != ".", name != "..", !name.contains("/"),
-                  Shell.isSafe(name) else {
+                  Shell.isSafe(name), !windows || WindowsFS.isValidName(name) else {
                 self?.showError("“\(name)” isn't a usable name."); return
             }
             run(name)
@@ -499,8 +501,11 @@ final class FilesPageVC: PageViewController, NavigatingPage,
             add("Copy Path") { [weak self] in
                 guard let self else { return }
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(
-                    self.selected.map(self.remotePath).joined(separator: "\n"), forType: .string)
+                // on Windows, the spelling Windows itself would show
+                let windows = ServerCapabilities.isWindows(self.server.server)
+                let paths = self.selected.map(self.remotePath)
+                    .map { windows ? PowerShell.nativePath($0) : $0 }
+                NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
             }
             menu.addItem(.separator())
             if table.selectedRowIndexes.count == 1 {

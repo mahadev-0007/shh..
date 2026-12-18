@@ -5,7 +5,7 @@ import SwiftTerm
 /// paste and drag-and-drop. Text pastes behave exactly as before.
 final class SessionTerminalView: LocalProcessTerminalView {
     /// Supplied by the session: where to upload, and how to report.
-    var uploadTarget: (() -> (controlPath: String, target: String)?)?
+    var uploadTarget: (() -> (controlPath: String, target: String, windows: Bool)?)?
     var onStatus: ((String, Bool) -> Void)?
     /// Something on the far side wants attention: (title, body, kind).
     var onNotify: ((String, String, NotificationKind) -> Void)?
@@ -180,7 +180,8 @@ final class SessionTerminalView: LocalProcessTerminalView {
         busy = true
         onStatus?("Uploading image…", false)
 
-        ClipboardBridge.upload(data, controlPath: dest.controlPath, target: dest.target) {
+        ClipboardBridge.upload(data, controlPath: dest.controlPath, target: dest.target,
+                               windows: dest.windows) {
             [weak self] result in
             guard let self else { return }
             self.busy = false
@@ -204,12 +205,12 @@ final class SessionTerminalView: LocalProcessTerminalView {
         onStatus?("Uploading \(what)…", false)
 
         ClipboardBridge.upload(files: urls, controlPath: dest.controlPath,
-                               target: dest.target) { [weak self] result in
+                               target: dest.target, windows: dest.windows) { [weak self] result in
             guard let self else { return }
             self.busy = false
             switch result {
             case .success(let paths):
-                self.send(txt: ClipboardBridge.typed(paths))
+                self.send(txt: ClipboardBridge.typed(paths, windows: dest.windows))
                 self.onStatus?("Uploaded \(what) — path pasted into the session", false)
             case .failure(let e):
                 NSSound.beep()

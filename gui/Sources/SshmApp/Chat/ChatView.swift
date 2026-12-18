@@ -430,7 +430,7 @@ final class ChatView: ThemedView {
         subtitleLabel.toolTip = controller.host?.version.map { "Claude Code \($0)" }
         composer.serverChip.title = "on \(controller.serverTitle)"
         let dir = controller.projectDir
-        let folder = (dir as NSString).lastPathComponent
+        let folder = PowerShell.lastComponent(dir)
         let project = AppModel.shared.projectList.first {
             $0.server?.slug == controller.server.name && $0.project.path == dir
         }
@@ -821,7 +821,7 @@ final class ChatView: ThemedView {
         let menu = NSMenu()
         menu.addItem(ClosureMenuItem.heading("Resume a session"))
         for s in sessions.prefix(20) {
-            let folder = (s.cwd as NSString).lastPathComponent
+            let folder = PowerShell.lastComponent(s.cwd)
             let item = ClosureMenuItem("\(s.title)  ·  \(folder)") {
                 guard let chat = ChatManager.shared.resume(server: server, session: s) else { return }
                 ChatManager.shared.select(chat.record.id)

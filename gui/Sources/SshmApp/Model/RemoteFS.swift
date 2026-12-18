@@ -15,8 +15,30 @@ enum RemoteFS {
     /// nothing that can wander off across a big filesystem.
     static func list(server: Server, path: String,
                      completion: @escaping (Result<Listing, Error>) -> Void) {
+        // which script to send depends on what the server runs
+        ServerCapabilities.resolveOS(server) { os in
+            listNow(server: server, path: path, windows: os == .windows, completion: completion)
+        }
+    }
+
+    private static func listNow(server: Server, path: String, windows: Bool,
+                                completion: @escaping (Result<Listing, Error>) -> Void) {
         var path = path.isEmpty ? "~" : path
         if path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+        if windows {
+            let shared = AppModel.shared.settings.shareConnectionPerServer
+            let args = ["-p", server.port]
+                + RemoteExec.options(for: server, controlPath: RemoteExec.controlPath(for: server),
+                                     master: shared)
+                + [server.target, WindowsFS.listCommand(path: path)]
+            RemoteExec.run(Tools.ssh, args: args, password: server.password) { result in
+                completion(result.flatMap { WindowsFS.parse($0, requested: path) }.map {
+                    Listing(path: $0.path,
+                            directories: $0.entries.filter { $0.isDir && !$0.isHidden }.map(\.name))
+                })
+            }
+            return
+        }
         // `|| true` matters: grep exits 1 when a directory simply has no
         // subdirectories, and that is a perfectly good empty listing, not a
         // failure. Only the cd is allowed to decide the exit status.

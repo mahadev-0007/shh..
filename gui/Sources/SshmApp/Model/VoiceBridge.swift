@@ -244,7 +244,9 @@ final class VoiceBridge {
     /// master (a password may still be being typed), add the remote forward,
     /// and install the shim plus where-to-connect on the server.
     func attach(_ session: SSHSession) {
-        guard AppModel.shared.settings.voiceInput else { return }
+        // the stand-in recorder is a shell script; Windows can't run it
+        guard AppModel.shared.settings.voiceInput,
+              !ServerCapabilities.isWindows(session.server) else { return }
         ensureListening()
         let server = session.server
         let ctl = session.controlPath

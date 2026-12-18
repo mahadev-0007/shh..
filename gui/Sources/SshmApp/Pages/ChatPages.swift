@@ -42,16 +42,19 @@ final class ChatServerInfo {
         let slug = server.name
         guard modelLists[slug] == nil, !loadingModels.contains(slug) else { return }
         loadingModels.insert(slug)
-        ChatSSH.run(server: server, command: ClaudeCommand.loginWrap(ChatModel.listScript)) {
-            [weak self] result in
-            guard let self else { return }
-            self.loadingModels.remove(slug)
-            guard case .success(let out) = result else { return }
-            let list = ChatModel.parseList(out)
-            guard !list.isEmpty else { return }
-            self.modelLists[slug] = list
-            self.commandLists[slug] = ChatModel.parseCommands(out)
-            NotificationCenter.default.post(name: Self.changed, object: nil)
+        RemoteClaude.os(server) { windows in
+            let command = windows ? PowerShell.command(ChatModel.windowsListScript)
+                                  : ClaudeCommand.loginWrap(ChatModel.listScript)
+            ChatSSH.run(server: server, command: command) { [weak self] result in
+                guard let self else { return }
+                self.loadingModels.remove(slug)
+                guard case .success(let out) = result else { return }
+                let list = ChatModel.parseList(out)
+                guard !list.isEmpty else { return }
+                self.modelLists[slug] = list
+                self.commandLists[slug] = ChatModel.parseCommands(out)
+                NotificationCenter.default.post(name: Self.changed, object: nil)
+            }
         }
     }
 
@@ -243,10 +246,15 @@ final class NewChatView: ThemedView {
         var d = raw.trimmingCharacters(in: .whitespaces)
         guard !d.isEmpty, ShellQuote.isSafe(d) else { NSSound.beep(); return }
         // sessions are stored under the absolute path, so prefer that form
+        let windows = RemoteClaude.isWindows(server.server)
+        // Windows: one spelling, the one Claude Code stores its sessions under
+        if windows { d = PowerShell.nativePath(d) }
         if let home = ChatServerInfo.shared.home(server.server), !home.isEmpty {
-            if d == "~" { d = home } else if d.hasPrefix("~/") { d = home + d.dropFirst(1) }
+            if d == "~" { d = home }
+            else if d.hasPrefix("~/") || d.hasPrefix("~\\") { d = home + d.dropFirst(1) }
         }
         if d.count > 1 && d.hasSuffix("/") { d.removeLast() }
+        if windows, d.count > 3, d.hasSuffix("\\") { d.removeLast() }
         dir = d
         preset = Self.startPreset(store.workspace(server: server.slug, projectDir: d).preset)
         model = store.workspace(server: server.slug, projectDir: d).model
@@ -266,7 +274,8 @@ final class NewChatView: ThemedView {
         guard let server, let home = ChatServerInfo.shared.home(server.server), !home.isEmpty
         else { return path }
         if path == home { return "~" }
-        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+        return path.hasPrefix(home + "/") || path.hasPrefix(home + "\\")
+            ? "~" + path.dropFirst(home.count) : path
     }
 
     private func render() {
@@ -275,7 +284,7 @@ final class NewChatView: ThemedView {
         composer.folderChip.isHidden = server == nil
         composer.presetChip.isHidden = server == nil
         if let dir {
-            let name = (dir as NSString).lastPathComponent
+            let name = PowerShell.lastComponent(dir)
             composer.folderChip.title = project(at: dir)?.title ?? (name.isEmpty ? short(dir) : name)
             composer.folderChip.toolTip = dir
         } else {
@@ -292,7 +301,7 @@ final class NewChatView: ThemedView {
         if let server {
             var line = "Runs on \(server.title)"
             if let dir {
-                let name = (dir as NSString).lastPathComponent
+                let name = PowerShell.lastComponent(dir)
                 line += " in \(project(at: dir)?.title ?? (name.isEmpty ? short(dir) : name))"
             }
             detail.toolTip = dir
@@ -556,7 +565,7 @@ final class ChatRootPageVC: PageViewController, NavigatingPage {
     private func openTerminal(_ controller: ChatController) {
         let vm = AppModel.shared.serverVM(slug: controller.server.name)
             ?? ServerVM(server: controller.server, meta: nil)
-        let folder = (controller.projectDir as NSString).lastPathComponent
+        let folder = PowerShell.lastComponent(controller.projectDir)
         let spec = LaunchSpec(server: controller.server, path: controller.projectDir,
                               agent: AppModel.shared.agents.first { $0.id == "shell" },
                               title: folder.isEmpty ? vm.title : folder,

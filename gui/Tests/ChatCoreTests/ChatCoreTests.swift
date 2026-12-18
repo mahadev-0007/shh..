@@ -569,3 +569,40 @@ final class ChatCoreTests: XCTestCase {
         XCTAssertTrue(ask.contains("--permission-prompt-tool stdio"))
     }
 }
+
+final class PowerShellTests: XCTestCase {
+    func testPathsConvertBothWays() {
+        XCTAssertEqual(PowerShell.nativePath("/C:/Users/me/app"), "C:\\Users\\me\\app")
+        XCTAssertEqual(PowerShell.nativePath("/C:"), "C:\\")
+        XCTAssertEqual(PowerShell.nativePath("~/code"), "~\\code")
+        XCTAssertEqual(PowerShell.slashPath("C:\\Users\\me\\"), "/C:/Users/me")
+        XCTAssertEqual(PowerShell.slashPath("C:\\"), "/C:")
+        XCTAssertEqual(PowerShell.slashPath("/C:/Users"), "/C:/Users")
+        XCTAssertEqual(PowerShell.lastComponent("C:\\Users\\me\\app"), "app")
+        XCTAssertEqual(PowerShell.lastComponent("/srv/app"), "app")
+    }
+
+    func testPathExpressionsAreQuoted() {
+        XCTAssertEqual(PowerShell.pathExpr("~"), "$HOME")
+        XCTAssertEqual(PowerShell.pathExpr("~/it's"), "(Join-Path $HOME 'it''s')")
+        XCTAssertEqual(PowerShell.pathExpr("/C:/a b"), "'C:\\a b'")
+        XCTAssertEqual(PowerShell.quote("a\u{2019}b"), "'a\u{2019}\u{2019}b'")
+    }
+
+    func testWindowsLaunchIsOneShellNeutralCommand() {
+        let l = ClaudeLaunch(projectDir: "C:\\app", preset: .acceptEdits, windows: true)
+        let command = ClaudeCommand.launchCommand(l)
+        XCTAssertTrue(command.hasPrefix("powershell -NoLogo "))
+        // nothing any shell would interpret: only the base64 alphabet follows
+        let payload = command.components(separatedBy: "-EncodedCommand ").last ?? ""
+        XCTAssertFalse(payload.isEmpty)
+        XCTAssertTrue(payload.allSatisfy { $0.isLetter || $0.isNumber || "+/=".contains($0) })
+        XCTAssertTrue(ClaudeCommand.windowsScript(l).contains("'Bash(git status:*)'"))
+        XCTAssertFalse(ClaudeCommand.launchCommand(ClaudeLaunch(projectDir: "/app")).contains("powershell"))
+    }
+
+    func testExitMarkerNamesTheRealFailure() {
+        XCTAssertEqual(ChatEngine.explain(exit: 1, stderr: ["shh-exit:97"]),
+                       "That folder doesn't exist on the server.")
+    }
+}

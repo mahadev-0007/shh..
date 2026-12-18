@@ -1,4 +1,5 @@
 import AppKit
+import ChatCore
 
 /// Add or edit a project: which server, which directory, which agent.
 final class ProjectEditPageVC: PageViewController {
@@ -120,7 +121,10 @@ final class ProjectEditPageVC: PageViewController {
         let target = serverVM?.server.target ?? "server"
         previewLabel.stringValue = Shell.preview(target: target,
                                                  path: pathField.stringValue,
-                                                 agent: agent)
+                                                 agent: agent,
+                                                 windows: serverVM.map {
+                                                     ServerCapabilities.isWindows($0.server)
+                                                 } ?? false)
     }
 
     override func reload() {
@@ -172,7 +176,10 @@ final class ProjectEditPageVC: PageViewController {
         guard let vm = serverVM else { return }
         let browser = RemoteBrowserController(server: vm, start: pathField.stringValue)
         browser.onPick = { [weak self] path in
-            self?.pathField.stringValue = path
+            // the browser walks Windows folders as /C:/…; a project keeps the
+            // spelling Windows shows
+            let windows = ServerCapabilities.isWindows(vm.server)
+            self?.pathField.stringValue = windows ? PowerShell.nativePath(path) : path
             self?.project.path = path
             self?.updatePreview()
         }
