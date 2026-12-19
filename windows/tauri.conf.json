@@ -1,0 +1,49 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "shh",
+  "identifier": "io.github.mahadev-0007.shh",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "shh",
+        "width": 1180,
+        "height": 760,
+        "minWidth": 860,
+        "minHeight": 540,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "branding/32x32.png",
+      "branding/128x128.png",
+      "branding/128x128@2x.png",
+      "branding/icon.ico"
+    ],
+    "shortDescription": "SSH session manager and coding-agent opener",
+    "longDescription": "Servers, projects and coding agents over ssh, in one window.",
+    "publisher": "shh",
+    "homepage": "https://github.com/mahadev-0007/shh..",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

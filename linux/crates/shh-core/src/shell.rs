@@ -203,6 +203,7 @@ mod tests {
         assert!(s.contains("set-option -q mouse on"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn it_actually_runs_under_sh() {
         // The quoting is only right if a real shell agrees.

@@ -3,7 +3,6 @@
 use crate::{fsutil, paths};
 use base64::Engine;
 use std::collections::HashSet;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -115,12 +114,16 @@ fn ensure_file() {
         Err(_) => {
             let _ = fsutil::write_atomic(&p, HEADER.as_bytes(), 0o600);
         }
+        #[cfg(unix)]
         Ok(m) => {
+            use std::os::unix::fs::PermissionsExt;
             // the script tightens loose permissions on sight; so do we
             if m.permissions().mode() & 0o077 != 0 {
                 let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
             }
         }
+        #[cfg(not(unix))]
+        Ok(_) => {}
     }
 }
 

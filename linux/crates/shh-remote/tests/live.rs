@@ -3,6 +3,7 @@
 //! the `shh-build` container provides.
 //!
 //!     cargo test -p shh-remote -- --ignored --test-threads=1
+#![cfg(unix)]
 
 use base64::Engine;
 use shh_core::server::Server;

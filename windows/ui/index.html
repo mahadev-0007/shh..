@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>shh</title>
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="brand"><span class="logo">🤫</span><span class="word">shh</span></div>
+      <nav id="nav"></nav>
+      <div class="side-label" id="open-label" hidden>Open</div>
+      <div id="side-sessions"></div>
+      <div class="side-foot" id="side-foot"></div>
+    </aside>
+    <main>
+      <div id="banner" hidden></div>
+      <section id="page"></section>
+      <section id="terminal-view" hidden>
+        <div id="tabbar"></div>
+        <div id="terms"></div>
+        <div id="statusbar" hidden><span id="status-text"></span><button id="status-retry" class="btn small">Reconnect</button></div>
+      </section>
+    </main>
+  </div>
+  <div id="modals"></div>
+  <div id="toasts"></div>
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
+  <script src="vendor/addon-web-links.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

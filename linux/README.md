@@ -60,6 +60,11 @@ and attaches them to the GitHub release that `gui/release.sh` creates.
 | `shh-sharing` | Tailscale invites, guest keys, the invite listener, the voice bridge |
 | `shh` | the GTK application |
 
+`shh-core` and `shh-remote` are also what the Windows app is built on
+(`../windows`), so they compile for Windows too: anything Unix-only in them
+sits behind `cfg(unix)`, and `shh-remote`'s GTK file browser behind its `ui`
+feature.
+
 ## Differences from the Mac app
 
 * **Shortcuts.** `Ctrl` belongs to the shell inside a terminal (`Ctrl+W`,

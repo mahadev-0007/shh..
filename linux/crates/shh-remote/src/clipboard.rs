@@ -19,7 +19,13 @@ pub fn is_image_path(p: &Path) -> bool {
 }
 
 /// "yyyyMMdd-HHmmss-NNNN" in local time, as the Mac app names uploads.
-fn stamp() -> String {
+pub fn stamp() -> String {
+    let r = 1000 + rand::random::<u32>() % 9000;
+    format!("{}-{}", local_time(), r)
+}
+
+#[cfg(unix)]
+fn local_time() -> String {
     let mut buf = [0u8; 32];
     let n = unsafe {
         let t = libc::time(std::ptr::null_mut());
@@ -28,8 +34,24 @@ fn stamp() -> String {
         libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(),
                        b"%Y%m%d-%H%M%S\0".as_ptr() as *const libc::c_char, &tm)
     };
-    let r = 1000 + rand::random::<u32>() % 9000;
-    format!("{}-{}", String::from_utf8_lossy(&buf[..n]), r)
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+#[cfg(windows)]
+fn local_time() -> String {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        year: u16, month: u16, day_of_week: u16, day: u16,
+        hour: u16, minute: u16, second: u16, milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(out: *mut SystemTime);
+    }
+    let mut t = SystemTime::default();
+    unsafe { GetLocalTime(&mut t) };
+    format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second)
 }
 
 fn mux(control_path: &str) -> Vec<String> {
@@ -46,7 +68,7 @@ fn last_line(e: RemoteError) -> String {
     }
 }
 
-pub(crate) fn png_script(name: &str) -> String {
+pub fn png_script(name: &str) -> String {
     format!("d=${{XDG_CACHE_HOME:-$HOME/.cache}}/sshm-clip; mkdir -p \"$d\" && cat > \"$d/{name}\" && printf '%s' \"$d/{name}\"")
 }
 

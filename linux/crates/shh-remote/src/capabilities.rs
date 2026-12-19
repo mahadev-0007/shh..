@@ -52,23 +52,32 @@ pub fn probe_with(server: &Server, control_path: &str) {
             return;
         }
     }
-    // ride the session's existing master: no second handshake
-    let out = Command::new(tools::ssh())
-        .args(["-S", control_path, "-o", "BatchMode=yes", &server.target(),
-               &format!("sh -c {}", shell::quote(&probe_script()))])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
+    // (found, ssh itself succeeded)
+    let result: Option<(bool, bool)> = if exec::multiplex() {
+        // ride the session's existing master: no second handshake
+        Command::new(tools::ssh())
+            .args(["-S", control_path, "-o", "BatchMode=yes", &server.target(),
+                   &format!("sh -c {}", shell::quote(&probe_script()))])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .map(|o| (String::from_utf8_lossy(&o.stdout).trim() == "yes", o.status.success()))
+    } else {
+        // no socket to ride: a connection of its own
+        exec::ssh_script(server, control_path, false, &probe_script())
+            .ok()
+            .map(|o| (o.trim() == "yes", true))
+    };
 
     let mut st = state().lock().unwrap();
     st.probing.remove(&k);
-    if let Ok(out) = out {
-        let found = String::from_utf8_lossy(&out.stdout).trim() == "yes";
+    if let Some((found, ok)) = result {
         // a failed probe proves nothing about tmux, only about the socket, so
         // don't cache a negative in that case
         if found {
             st.tmux.insert(k, true);
-        } else if out.status.success() {
+        } else if ok {
             st.tmux.insert(k, false);
         }
     }

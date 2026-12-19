@@ -1,0 +1,107 @@
+name: windows
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-tauri.exe
+            windows/target
+          key: cargo-windows-${{ hashFiles('windows/Cargo.lock', 'windows/Cargo.toml') }}
+
+      # The pty tests here run on a real ConPTY, which no other machine in the
+      # project has.
+      - name: Test
+        run: |
+          cargo test --manifest-path linux/Cargo.toml -p shh-core
+          cargo test --manifest-path linux/Cargo.toml -p shh-remote --no-default-features
+          cargo test --manifest-path windows/Cargo.toml
+
+      # The bundler that wraps the exe in an installer. Built from source once,
+      # then restored from the cache.
+      - name: Tauri CLI
+        run: command -v cargo-tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
+
+      # A tag names the version; a manual run takes the Mac app's.
+      - name: Version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"
+          else V="$(tr -d ' \r\n' < gui/VERSION)"; fi
+          echo "SHH_VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Build installer
+        working-directory: windows
+        run: cargo tauri build --config "{\"version\":\"$SHH_VERSION\"}"
+
+      # ssh runs this same exe to ask for a password; a window program must
+      # still be able to answer on stdout.
+      - name: Password helper answers
+        run: |
+          out=$(SHH_ASKPASS_SECRET=hunter2 windows/target/release/shh.exe "root@host's password: " | tr -d '\r\n')
+          [ "$out" = "hunter2" ] || { echo "askpass printed '$out'"; exit 1; }
+          if SHH_ASKPASS_SECRET=hunter2 windows/target/release/shh.exe "Are you sure you want to continue connecting (yes/no)? "; then
+            echo "askpass answered a host key question"; exit 1
+          fi
+
+      # It has to start and stay up on a real Windows desktop.
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $env:XDG_CONFIG_HOME = Join-Path $env:RUNNER_TEMP "cfg"
+          $p = Start-Process -FilePath "windows\target\release\shh.exe" -PassThru
+          Start-Sleep -Seconds 12
+          if ($p.HasExited) { Write-Error "shh exited with $($p.ExitCode)"; exit 1 }
+          if (-not (Test-Path (Join-Path $env:XDG_CONFIG_HOME "sshm\sshm.json"))) { Write-Error "config was not written"; exit 1 }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "shh starts on $((Get-CimInstance Win32_OperatingSystem).Caption)"
+
+      # Never a .zip: the Mac installer takes the first .zip on a release.
+      - name: Collect
+        run: |
+          mkdir -p windows/dist
+          cp windows/target/release/bundle/nsis/*-setup.exe windows/dist/
+          cp windows/target/release/shh.exe "windows/dist/shh_${SHH_VERSION}_x64-portable.exe"
+          ls -la windows/dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shh-windows-x64
+          path: windows/dist/*.exe
+          if-no-files-found: error
+
+      # Attach to the release the Mac release script already made: the pushed
+      # tag's, or on a manual run the latest one. Never creates a release.
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+        run: |
+          TAG="$REF_TAG"
+          [ -n "$TAG" ] || TAG=$(gh release view --json tagName -q .tagName)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" windows/dist/*.exe --clobber
+          else
+            echo "::warning::no release for $TAG; installer kept as a workflow artifact only"
+          fi

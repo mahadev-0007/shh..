@@ -3,6 +3,11 @@ name = "shh-remote"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# The GTK file browser. The Windows app draws its own, so it turns this off.
+default = ["ui"]
+ui = ["dep:gtk", "dep:adw"]
+
 [dependencies]
 shh-core.workspace = true
 serde.workspace = true
@@ -10,5 +15,9 @@ serde_json.workspace = true
 base64.workspace = true
 rand.workspace = true
 libc = "0.2"
-gtk.workspace = true
-adw.workspace = true
+gtk = { workspace = true, optional = true }
+adw = { workspace = true, optional = true }
+
+[[example]]
+name = "files"
+required-features = ["ui"]

@@ -10,6 +10,7 @@ pub mod exec;
 pub mod files;
 pub mod fs;
 pub mod sessions;
+#[cfg(feature = "ui")]
 pub mod ui;
 
 /// Where tmux lives when it isn't on a bare PATH (Homebrew, MacPorts, local).

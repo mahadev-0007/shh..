@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The one window. Everything it does goes through shh's own commands; the plugins are only called from Rust.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
