@@ -628,7 +628,7 @@ mod tests {
         }
         let (tx, rx) = mpsc::channel::<Result<Vec<u8>, i32>>();
         let tx2 = tx.clone();
-        let _pty = Pty::spawn(
+        let pty = Pty::spawn(
             cmd,
             size(80, 24),
             password.map(String::from),
@@ -641,9 +641,22 @@ mod tests {
         )
         .expect("spawn");
         let mut out = Vec::new();
+        let mut answered = false;
         loop {
-            match rx.recv_timeout(Duration::from_secs(30)).expect("the program never exited") {
-                Ok(chunk) => out.extend(chunk),
+            let got = rx.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| {
+                panic!("the program never exited; it printed {:?}", String::from_utf8_lossy(&out))
+            });
+            match got {
+                Ok(chunk) => {
+                    out.extend(chunk);
+                    // ConPTY opens by asking the terminal where its cursor is
+                    // and starts nothing until it hears back. In the app
+                    // xterm.js answers; here the test has to.
+                    if !answered && out.windows(4).any(|w| w == b"\x1b[6n") {
+                        answered = true;
+                        pty.write(b"\x1b[1;1R");
+                    }
+                }
                 Err(code) => return (strip_escapes(&String::from_utf8_lossy(&out)), code),
             }
         }
