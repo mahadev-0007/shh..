@@ -57,10 +57,12 @@ cargo install tauri-cli --version "^2" --locked
 cargo tauri build      # -> target\release\bundle\nsis\shh_<version>_x64-setup.exe
 ```
 
-CI (`.github/workflows/windows.yml`) does this on every `v*` tag, starts the
-result on a Windows runner to check that it stays up, and attaches the
-installer and the portable exe to the GitHub release that `gui/release.sh`
-creates.
+CI (`.github/workflows/windows.yml`) builds the installer on every `v*` tag
+and attaches it, with the portable exe, to the GitHub release that
+`gui/release.sh` creates. It cross-builds on a Linux runner with `cargo-xwin`:
+GitHub's Windows runners cannot check out a repository whose name ends in
+dots, so nothing in CI runs the result on Windows. The pty tests in `src/pty.rs`
+have Windows variants; run `cargo test` on a Windows machine to exercise them.
 
 ### Working on it from a Mac or Linux machine
 

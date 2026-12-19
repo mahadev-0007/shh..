@@ -8,41 +8,53 @@ on:
 permissions:
   contents: write
 
+# Built on Linux, for Windows. GitHub's Windows runners cannot be used here:
+# they keep each repository in a folder named after it, and Windows does not
+# allow a folder name that ends in dots, as "shh.." does. The job fails in
+# "Set up job", before any step runs.
 jobs:
   installer:
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
+    runs-on: ubuntu-latest
+    env:
+      TARGET: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
 
-      - name: Rust
+      # makensis writes the installer; clang-cl, lld-link and llvm-rc stand in
+      # for the Microsoft compiler, linker and resource compiler.
+      - name: Tools
         run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis lld llvm clang
+          LLVM=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -1)
+          echo "$LLVM" >> "$GITHUB_PATH"
+          ls "$LLVM" | grep -E '^(clang-cl|lld-link|llvm-rc|llvm-lib)$'
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustup target add "$TARGET"
 
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ~/.cargo/bin/cargo-tauri.exe
+            ~/.cargo/bin/cargo-tauri
+            ~/.cargo/bin/cargo-xwin
+            ~/.cache/cargo-xwin
             windows/target
-          key: cargo-windows-${{ hashFiles('windows/Cargo.lock', 'windows/Cargo.toml') }}
+          key: cargo-winx-${{ hashFiles('windows/Cargo.lock', 'windows/Cargo.toml') }}
 
-      # The pty tests here run on a real ConPTY, which no other machine in the
-      # project has.
-      - name: Test
+      - name: Test the shared crates
         run: |
           cargo test --manifest-path linux/Cargo.toml -p shh-core
           cargo test --manifest-path linux/Cargo.toml -p shh-remote --no-default-features
-          cargo test --manifest-path windows/Cargo.toml
 
-      # The bundler that wraps the exe in an installer. Built from source once,
-      # then restored from the cache.
-      - name: Tauri CLI
-        run: command -v cargo-tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
+      # The bundler, and the wrapper that fetches the Windows SDK and CRT.
+      # Built from source once, then restored from the cache.
+      - name: Tauri CLI and cargo-xwin
+        run: |
+          command -v cargo-tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
+          command -v cargo-xwin >/dev/null || cargo install cargo-xwin --locked
 
       # A tag names the version; a manual run takes the Mac app's.
       - name: Version
@@ -53,37 +65,16 @@ jobs:
 
       - name: Build installer
         working-directory: windows
-        run: cargo tauri build --config "{\"version\":\"$SHH_VERSION\"}"
-
-      # ssh runs this same exe to ask for a password; a window program must
-      # still be able to answer on stdout.
-      - name: Password helper answers
-        run: |
-          out=$(SHH_ASKPASS_SECRET=hunter2 windows/target/release/shh.exe "root@host's password: " | tr -d '\r\n')
-          [ "$out" = "hunter2" ] || { echo "askpass printed '$out'"; exit 1; }
-          if SHH_ASKPASS_SECRET=hunter2 windows/target/release/shh.exe "Are you sure you want to continue connecting (yes/no)? "; then
-            echo "askpass answered a host key question"; exit 1
-          fi
-
-      # It has to start and stay up on a real Windows desktop.
-      - name: Smoke test
-        shell: pwsh
-        run: |
-          $env:XDG_CONFIG_HOME = Join-Path $env:RUNNER_TEMP "cfg"
-          $p = Start-Process -FilePath "windows\target\release\shh.exe" -PassThru
-          Start-Sleep -Seconds 12
-          if ($p.HasExited) { Write-Error "shh exited with $($p.ExitCode)"; exit 1 }
-          if (-not (Test-Path (Join-Path $env:XDG_CONFIG_HOME "sshm\sshm.json"))) { Write-Error "config was not written"; exit 1 }
-          Stop-Process -Id $p.Id -Force
-          Write-Host "shh starts on $((Get-CimInstance Win32_OperatingSystem).Caption)"
+        run: cargo tauri build --runner cargo-xwin --target "$TARGET" --config "{\"version\":\"$SHH_VERSION\"}"
 
       # Never a .zip: the Mac installer takes the first .zip on a release.
       - name: Collect
         run: |
           mkdir -p windows/dist
-          cp windows/target/release/bundle/nsis/*-setup.exe windows/dist/
-          cp windows/target/release/shh.exe "windows/dist/shh_${SHH_VERSION}_x64-portable.exe"
+          cp windows/target/$TARGET/release/bundle/nsis/*-setup.exe windows/dist/
+          cp windows/target/$TARGET/release/shh.exe "windows/dist/shh_${SHH_VERSION}_x64-portable.exe"
           ls -la windows/dist
+          file windows/dist/*.exe
 
       - uses: actions/upload-artifact@v4
         with:
