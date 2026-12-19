@@ -61,8 +61,15 @@ CI (`.github/workflows/windows.yml`) builds the installer on every `v*` tag
 and attaches it, with the portable exe, to the GitHub release that
 `gui/release.sh` creates. It cross-builds on a Linux runner with `cargo-xwin`:
 GitHub's Windows runners cannot check out a repository whose name ends in
-dots, so nothing in CI runs the result on Windows. The pty tests in `src/pty.rs`
-have Windows variants; run `cargo test` on a Windows machine to exercise them.
+dots, so CI cannot run anything on Windows.
+
+Instead, each run also offers a `shh-windows-tests` download: the three test
+programs and `shh-debug.exe`, a debug build that takes `SHH_DEV_SCRIPT` (below).
+Copy them to a Windows machine and run them there; the pty tests in
+`src/pty.rs` then run on a real ConPTY. 1.6.0 was checked this way on Windows
+11 (build 26100): all tests, the password helper, a session through `ssh.exe`,
+and the installer's install and uninstall. Not yet exercised there: a
+logged-in session, tmux projects, and file transfers.
 
 ### Working on it from a Mac or Linux machine
 
