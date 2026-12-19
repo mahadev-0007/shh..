@@ -90,10 +90,12 @@ jobs:
           (cd windows && cargo xwin test --no-run --target "$TARGET" && cargo xwin build --target "$TARGET")
           (cd linux && cargo xwin test --no-run --target "$TARGET" -p shh-core && cargo xwin test --no-run --target "$TARGET" -p shh-remote --no-default-features --lib)
           mkdir -p wintests
-          cp windows/target/$TARGET/debug/shh.exe wintests/shh-debug.exe
-          cp "$(ls -t windows/target/$TARGET/debug/deps/shh-*.exe | head -1)" wintests/test-shh.exe
-          cp "$(ls -t linux/target/$TARGET/debug/deps/shh_core-*.exe | head -1)" wintests/test-shh-core.exe
-          cp "$(ls -t linux/target/$TARGET/debug/deps/shh_remote-*.exe | head -1)" wintests/test-shh-remote.exe
+          newest() { find "$1" -name "$2" -type f -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-; }
+          D=target/$TARGET/debug
+          cp "$(newest windows/$D 'shh.exe')" wintests/shh-debug.exe
+          cp "$(newest windows/$D 'shh-*.exe')" wintests/test-shh.exe
+          cp "$(newest linux/$D 'shh_core-*.exe')" wintests/test-shh-core.exe
+          cp "$(newest linux/$D 'shh_remote-*.exe')" wintests/test-shh-remote.exe
           ls -la wintests
 
       - uses: actions/upload-artifact@v4
