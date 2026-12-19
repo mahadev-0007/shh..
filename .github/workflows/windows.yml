@@ -82,6 +82,27 @@ jobs:
           path: windows/dist/*.exe
           if-no-files-found: error
 
+      # Nothing here can run a Windows program, so the tests and a debug build
+      # (the one that takes SHH_DEV_SCRIPT) are built and offered as a download
+      # to run on a Windows machine. They do not go on the release.
+      - name: Build tests for Windows
+        run: |
+          (cd windows && cargo xwin test --no-run --target "$TARGET" && cargo xwin build --target "$TARGET")
+          (cd linux && cargo xwin test --no-run --target "$TARGET" -p shh-core && cargo xwin test --no-run --target "$TARGET" -p shh-remote --no-default-features --lib)
+          mkdir -p wintests
+          cp windows/target/$TARGET/debug/shh.exe wintests/shh-debug.exe
+          cp "$(ls -t windows/target/$TARGET/debug/deps/shh-*.exe | head -1)" wintests/test-shh.exe
+          cp "$(ls -t linux/target/$TARGET/debug/deps/shh_core-*.exe | head -1)" wintests/test-shh-core.exe
+          cp "$(ls -t linux/target/$TARGET/debug/deps/shh_remote-*.exe | head -1)" wintests/test-shh-remote.exe
+          ls -la wintests
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shh-windows-tests
+          path: wintests/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
       # Attach to the release the Mac release script already made: the pushed
       # tag's, or on a manual run the latest one. Never creates a release.
       - name: Attach to release
