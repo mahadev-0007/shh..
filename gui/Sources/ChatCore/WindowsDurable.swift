@@ -112,8 +112,13 @@ enum WindowsDurable {
             + "[IO.File]::WriteAllText((Join-Path $d 'run.ps1'),"
             + "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('\(run)')),"
             + "(New-Object Text.UTF8Encoding $true));"
-            + "$c='powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"'"
-            + "+(Join-Path $d 'run.ps1')+'\"';"
+            // Read and run, not -File: a machine whose policy forbids script
+            // files would refuse the runner, and -ExecutionPolicy can't
+            // override a policy set by its administrator. The path stays on
+            // the command line, which is how the runner is recognised.
+            + "$rp=(Join-Path $d 'run.ps1').Replace(\"'\",\"''\");"
+            + "$c='powershell.exe -NoLogo -NoProfile -NonInteractive -Command "
+            + "\"Invoke-Expression ([IO.File]::ReadAllText('''+$rp+'''))\"';"
             // created by WMI, so it is no child of this ssh session
             + "$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$c};"
             + "if($r.ReturnValue -ne 0){'state=notmux';exit};"
@@ -133,13 +138,27 @@ enum WindowsDurable {
             + "$n=\(max(fromLine - 1, 0));" + skipLines
             + "$o=[Console]::OpenStandardOutput();"
         if follow {
-            s += "$w=0;$a=$PID;for($i=0;$i -lt 6;$i++){"
+            s += "$g=$false;$w=0;$a=$PID;for($i=0;$i -lt 6;$i++){"
                 + "$q=Get-CimInstance Win32_Process -Filter \"ProcessId=$a\";if(-not $q){break};"
                 + "if($q.Name -eq 'sshd.exe'){$w=$a;break};$a=$q.ParentProcessId};"
                 + "$z=0;while($true){$c=$f.Read($b,0,$b.Length);"
                 + "if($c -gt 0){$o.Write($b,0,$c);$o.Flush();$z=0}"
                 + "else{Start-Sleep -Milliseconds 100;$z++;"
-                + "if($z -ge 30){$z=0;if($w -and -not(Get-Process -Id $w -ErrorAction SilentlyContinue)){exit}}}}"
+                + "if($z -ge 30){$z=0;if($w -and -not(Get-Process -Id $w -ErrorAction SilentlyContinue)){exit};"
+                // A runner that died without its last line (killed, refused
+                // by the machine, a reboot) would leave the chat waiting for
+                // ever. Say it ended, once, when nothing in the file does.
+                + "if(-not $g){" + findRunner(chatID) + "if(-not $alive){$g=$true;"
+                + "$e=$true;try{$h=New-Object IO.FileStream((Join-Path $d 'out.jsonl'),"
+                + "[IO.FileMode]::Open,[IO.FileAccess]::Read,$rw);"
+                + "$k=[int][Math]::Min(200,$h.Length);[void]$h.Seek(-$k,'End');$x=New-Object byte[] 200;"
+                + "$r=$h.Read($x,0,$k);$h.Close();"
+                + "if([Text.Encoding]::ASCII.GetString($x,0,$r).Contains('shh_exit')){$e=$false}}catch{};"
+                // into the file, so the line is counted like any other
+                + "if($e){try{$m=[Text.Encoding]::ASCII.GetBytes('{\"type\":\"shh_exit\",\"code\":1}'+\"`n\");"
+                + "$h=New-Object IO.FileStream((Join-Path $d 'out.jsonl'),"
+                + "[IO.FileMode]::Append,[IO.FileAccess]::Write,$rw);$h.Write($m,0,$m.Length);$h.Close()}catch{}}"
+                + "}}}}}"
         } else {
             s += "while(($c=$f.Read($b,0,$b.Length)) -gt 0){$o.Write($b,0,$c)};$o.Flush()"
         }

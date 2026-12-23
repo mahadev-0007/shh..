@@ -1,11 +1,10 @@
-# shh 1.6.2
+# shh 1.6.3
 
-Windows servers that still opened with "'exec' is not recognized".
+Chats on Windows servers that sat on "Working…" without answering.
 
-- **A wrong guess is no longer kept.** Earlier versions could decide a
-  Windows server was Linux when the first check couldn't log in, and then
-  remember that for good. shh now forgets those saved guesses and asks
-  each server again.
-- **It corrects itself.** If a session still opens with "'exec' is not
-  recognized", shh takes that as the server saying it is Windows and
-  starts the session again the right way, without you doing anything.
+- **Chats start on stricter Windows machines.** The helper that keeps a
+  chat alive no longer runs from a script file, which some Windows
+  machines refuse by policy.
+- **A chat that can't start says so.** If that helper stops without
+  finishing, the chat now ends with an error within a few seconds instead
+  of waiting for ever.
