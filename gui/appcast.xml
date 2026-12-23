@@ -5,6 +5,28 @@
         <description>Updates for ArkConnect</description>
         <language>en</language>
         <item>
+            <title>1.6.2</title>
+            <pubDate>Wed, 23 Dec 2026 13:39:15 +0000</pubDate>
+            <sparkle:version>97</sparkle:version>
+            <sparkle:shortVersionString>1.6.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+
+Windows servers that still opened with "'exec' is not recognized".
+
+- **A wrong guess is no longer kept.** Earlier versions could decide a
+  Windows server was Linux when the first check couldn't log in, and then
+  remember that for good. shh now forgets those saved guesses and asks
+  each server again.
+- **It corrects itself.** If a session still opens with "'exec' is not
+  recognized", shh takes that as the server saying it is Windows and
+  starts the session again the right way, without you doing anything.]]></description>
+            <enclosure url="https://github.com/mahadev-0007/shh../releases/download/v1.6.2/shh-1.6.2.zip"
+                       length="7166335"
+                       type="application/octet-stream"
+                       sparkle:edSignature="TGn0cKmqi7P71zbUeqITC3jG9gHh98/EfIt9XDyQCE35xPOCZG5dQA+NZrSdoc2w2+lFKBNLotHH7bdDR8UwBw==" />
+        </item>
+        <item>
             <title>1.6.1</title>
             <pubDate>Wed, 23 Dec 2026 13:27:42 +0000</pubDate>
             <sparkle:version>94</sparkle:version>
