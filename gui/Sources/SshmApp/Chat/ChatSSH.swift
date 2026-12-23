@@ -184,9 +184,30 @@ enum RemoteClaude {
     /// except `keeping`. Calls back with how many were removed.
     static func cleanUp(_ server: Server, only: [String]? = nil, keeping: [String] = [],
                         completion: @escaping (Result<Int, Error>) -> Void) {
-        // those folders belong to tmux-backed chats, which Windows never has
-        if isWindows(server) { completion(.success(0)); return }
         let ids: (String) -> String = { $0.lowercased().filter { $0.isHexDigit || $0 == "-" } }
+        if isWindows(server) {
+            let quoted: ([String]) -> String = {
+                "@(" + $0.map(ids).filter { !$0.isEmpty }.map(PowerShell.quote)
+                    .joined(separator: ",") + ")"
+            }
+            // the runner of each chat goes first, or its open files keep the
+            // folder from being removed; `uploads` is not a chat
+            let body = "$r=Join-Path $HOME '.sshclaude';$n=0;$keep=\(quoted(keeping));"
+                + (only.map { "$all=\(quoted($0));" }
+                    ?? "$all=@(Get-ChildItem -LiteralPath $r -Directory -ErrorAction SilentlyContinue|"
+                     + "ForEach-Object Name|Where-Object{$_ -ne 'uploads'});")
+                + "foreach($id in $all){$d=Join-Path $r $id;"
+                + "if($keep -contains $id -or -not(Test-Path -LiteralPath $d -PathType Container)){continue};"
+                + "$p=0;try{$p=[int](Get-Content -LiteralPath (Join-Path $d 'pid') -ErrorAction Stop)}catch{};"
+                + "if($p -gt 0){$q=Get-CimInstance Win32_Process -Filter \"ProcessId=$p\";"
+                + "if($q -and $q.CommandLine -like ('*.sshclaude\\'+$id+'\\run.ps1*'))"
+                + "{taskkill /PID $p /T /F 2>&1|Out-Null;Start-Sleep -Milliseconds 300}};"
+                + "Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue;$n++};$n"
+            ChatSSH.run(server: server, command: PowerShell.utility(body)) { result in
+                completion(result.map { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 })
+            }
+            return
+        }
         let keep = keeping.map(ids).joined(separator: " ")
         let list = only.map { $0.map(ids).joined(separator: " ") }
         let script = "\(ClaudeCommand.pathFallback); cd \"$HOME/.sshclaude\" 2>/dev/null || { echo 0; exit 0; }; n=0; "

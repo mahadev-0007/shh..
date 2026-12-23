@@ -71,11 +71,13 @@ final class ChatController {
             ChatSSH.channel(server: server, command: $0)
         }
         // With durable sessions on, Claude Code runs inside tmux on the server
-        // and survives a dropped connection. A chat keeps whichever mode it
+        // (under a detached runner on Windows) and survives a dropped connection. A chat keeps whichever mode it
         // was created in, so its saved line count stays meaningful.
-        // Windows has no tmux, so a chat there is always a direct one.
-        durable = (record.durable ?? AppModel.shared.settings.durableSessions)
-            && !RemoteClaude.isWindows(server)
+        // A Windows chat that has never read a line was direct only because
+        // Windows chats could not be kept alive yet, so it follows the setting.
+        let saved = RemoteClaude.isWindows(server) && record.remoteLines == nil
+            ? nil : record.durable
+        durable = saved ?? AppModel.shared.settings.durableSessions
         let transport: ChatTransport
         var durableTransport: DurableTransport?
         if durable {
@@ -389,20 +391,19 @@ final class ChatController {
 
     /// Messages typed while Claude was busy, sent in order as turns finish.
     private(set) var queued: [String] = []
-    /// "Send now" was pressed: the turn being stopped still hands over to the queue.
-    private var forceNext = false
-
-    /// Don't wait for the turn to end: interrupt it and send the next queued message.
+    /// Don't wait for the turn to end: hand Claude the next queued message
+    /// now. Nothing is interrupted. Claude Code reads it at its next step, so
+    /// the agents and background tasks of the running turn carry on. (This
+    /// used to interrupt the turn, and a slow interrupt ended Claude Code.)
     func sendQueuedNow() {
         guard !queued.isEmpty else { return }
-        guard engine.state == .working else {
-            let next = queued.removeFirst()
-            view.refreshQueue()
-            sendToClaude(next)
+        let next = queued.removeFirst()
+        view.refreshQueue()
+        if engine.state == .working, engine.steer(next) {
+            updateRecord { $0.lastUsed = Date().timeIntervalSince1970 }
             return
         }
-        forceNext = true
-        engine.stop()
+        sendToClaude(next)
     }
 
     var model: String? {
@@ -423,9 +424,7 @@ final class ChatController {
     private var restartPending = false
 
     private func turnDone(_ finished: Bool) {
-        // a turn interrupted by "Send now" counts as finished for the queue
-        let ok = finished || forceNext
-        forceNext = false
+        let ok = finished
         if restartPending {
             restartPending = false
             engine.restart()
@@ -481,12 +480,19 @@ final class ChatController {
     func stop() {
         // stopping means stop: nothing queued should fire afterwards
         if !queued.isEmpty { clearQueue() }
-        forceNext = false
         engine.stop()
     }
 
     /// Claude Code is asking: may it use a tool, or what are the answers.
     private func prompted(_ card: PromptCard) {
+        // Full trust chosen while Claude Code was already running: it cannot
+        // enter that mode without a restart, which would end its agents and
+        // background tasks. The app says yes on its behalf instead. Questions
+        // and plans are still the user's to answer.
+        if preset == .fullTrust && !card.isQuestion && card.toolName != "ExitPlanMode" {
+            engine.answerPrompt(id: card.id, allow: true)
+            return
+        }
         // Read-only means what it says. Claude's own questions still get asked.
         if preset == .readOnly && !card.isQuestion {
             engine.answerPrompt(id: card.id, allow: false,
@@ -527,8 +533,10 @@ final class ChatController {
             $0.preset = preset
         }
         // Claude Code switches mode while it runs, even mid-turn. Full trust
-        // is the exception: it needs a fresh start in that mode.
-        if preset != .fullTrust, engine.switchMode(preset) {
+        // is the exception: it needs a fresh start in that mode, and a restart
+        // ends every agent and background task. So a running Claude Code
+        // stays, and the app allows what it asks for (see `prompted`).
+        if engine.switchMode(preset == .fullTrust ? .acceptEdits : preset) {
             engine.addNotice("Permissions: \(preset.label).")
         } else if engine.state == .working {
             engine.addNotice("Permissions change to “\(preset.label)” when this turn finishes.")

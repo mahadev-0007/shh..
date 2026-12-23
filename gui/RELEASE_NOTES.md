@@ -1,18 +1,23 @@
-# shh 1.6.0
+# shh 1.6.1
 
-Windows servers work, and you can rename your chats.
+Agents keep running: on Windows servers, and when you send or change
+permissions mid-task.
 
-- **Windows servers.** A server running Windows with OpenSSH now works
-  like any other: projects open in their folder and run their agent, and
-  nothing needs changing on the server.
-- **Files on Windows.** The file browser and the folder picker list
-  drives and folders, and you can upload, download, rename, delete and
-  make folders. Pasting or dropping images and files into a session works
-  too.
-- **Chat on Windows.** Chats find Claude Code, and attachments, shell
-  commands, the model list and importing sessions all work.
-- **No keep-alive on Windows.** Windows has no tmux, so a session or chat
-  there ends if the connection drops, and voice input is off.
-- **Rename a chat.** Right-click a chat in the list and choose Rename…, or
-  click the chat's title above the conversation. `/rename <name>` works too,
-  and also renames Claude Code's own session.
+- **Chats on Windows survive the app closing.** A chat on a Windows server
+  now keeps working when shh quits, crashes or loses the connection, the
+  way chats on Linux and Mac servers already did. Reopen the chat and it
+  picks up where the work is. Chats started before this update still end
+  with the app; new ones don't.
+- **Send now no longer stops anything.** A queued message sent with Send
+  now goes straight to Claude, which reads it at its next step. Subagents
+  and background tasks carry on.
+- **Changing permissions doesn't restart Claude.** Re-run with more
+  permissions, or switching to Full trust while Claude is working, used to
+  restart Claude Code and end its agents. Now it stays up and shh approves
+  its requests for you. Claude's own questions and plans still come to you.
+- **Stop is more patient.** Once Claude confirms it is stopping, shh gives
+  it a minute to wind down before ending it, so background tasks survive.
+- **First connection to a Windows server.** A new Windows server could
+  open with "'exec' is not recognized" because shh mistook it for Linux
+  when the first check couldn't log in. It now connects first, lets you
+  accept the host key or type the password, and then starts the session.

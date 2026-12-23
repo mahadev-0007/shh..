@@ -144,20 +144,35 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
         if sendsScript, ServerCapabilities.os(server) == nil {
             guard !askingOS else { return }
             askingOS = true
-            ServerCapabilities.resolveOS(server, controlPath: controlPath) { [weak self] _ in
+            ServerCapabilities.resolveOS(server, controlPath: controlPath) { [weak self] found in
                 guard let self else { return }
                 self.askingOS = false
                 guard !self.terminated, self.state == .connecting else { return }
-                self.connect()
+                // The quiet question fails when the connection still needs a
+                // person: a host key to accept, a password or passphrase to
+                // type. Get connected in the terminal first, where they can
+                // answer, then ask again.
+                if found == nil, !self.greeted {
+                    self.connect(greeting: true)
+                } else {
+                    self.connect()
+                }
             }
             return
         }
         connect()
     }
 
-    private func connect() {
+    /// True while the terminal runs the bare first connection, which only
+    /// gets the link up so the server can be asked what it is.
+    private var greeting = false
+    /// One such connection per session is enough; after it, go ahead anyway.
+    private var greeted = false
+
+    private func connect(greeting: Bool = false) {
         state = .connecting
         lastLaunch = Date()
+        self.greeting = greeting
         let wasRetrying = attempt > 0
 
         var args = ["-p", server.port,
@@ -170,7 +185,9 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
                     "-o", "LogLevel=ERROR",
                     "-o", "ControlMaster=auto",
                     "-o", "ControlPath=\(controlPath)",
-                    "-o", "ControlPersist=\(AppModel.shared.settings.shareConnectionPerServer ? "60" : "no")"]
+                    // the first connection always lingers, so the question
+                    // that follows rides it instead of logging in again
+                    "-o", "ControlPersist=\(greeting || AppModel.shared.settings.shareConnectionPerServer ? "60" : "no")"]
 
         if server.auth == "key" {
             args += ["-i", server.secret, "-o", "IdentitiesOnly=yes"]
@@ -182,9 +199,12 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
 
         // A remote command needs an explicit pty: without -t, full-screen agents
         // like claude and codex either refuse to start or render garbage.
-        tmuxName = durableName
+        tmuxName = greeting ? nil : durableName
         let windows = ServerCapabilities.isWindows(server)
-        if let script = Shell.remoteScript(path: spec.path, agent: spec.agent,
+        if greeting {
+            // `exit` means the same in sh, cmd.exe and PowerShell
+            args += [server.target, "exit"]
+        } else if let script = Shell.remoteScript(path: spec.path, agent: spec.agent,
                                            durableName: tmuxName, windows: windows) {
             args += ["-t", server.target, script]
         } else {
@@ -208,6 +228,8 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
             terminal.startProcess(executable: Tools.ssh, args: args,
                                   environment: env, execName: nil)
         }
+        // still connecting until the real session starts
+        if greeting { return }
         state = .running
         VoiceBridge.shared.attach(self)
 
@@ -419,9 +441,23 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
 
     func processTerminated(source: TerminalView, exitCode raw: Int32?) {
         cleanupFifo()
+        let status = ExitStatus(rawStatus: raw ?? 0)
+        if greeting {
+            greeting = false
+            greeted = true
+            if status.isClean, !terminated {
+                // connected: ask what the server is, then start for real.
+                // launch() does both, a runloop turn later because SwiftTerm
+                // still counts the old process as running inside this call
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.terminated, self.state == .connecting else { return }
+                    self.launch()
+                }
+                return
+            }
+        }
         resetTerminalModes()
         endedAt = Date()
-        let status = ExitStatus(rawStatus: raw ?? 0)
 
         // A session that held for a while and then dropped is a fresh failure,
         // not a continuation of an earlier one — don't let a flapping link

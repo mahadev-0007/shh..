@@ -15,7 +15,9 @@ import Foundation
 /// has not seen. Reconnecting therefore picks up exactly where it left off,
 /// including everything written while the app was offline or closed.
 ///
-/// On a server without tmux it quietly behaves like `DirectTransport`.
+/// On a Windows server a detached PowerShell runner takes the place of tmux
+/// (`WindowsDurable`). On a server with neither it quietly behaves like
+/// `DirectTransport`.
 public final class DurableTransport: ChatTransport {
     public var onLine: ((String) -> Void)?
     public var onStderr: ((String) -> Void)?
@@ -63,6 +65,8 @@ public final class DurableTransport: ChatTransport {
     private var everAttached = false
 
     private var session: String { "sc-\(chatID)" }
+    /// The server runs Windows, where a PowerShell runner stands in for tmux.
+    private var windows: Bool { launch().windows }
     private var dir: String { "\"$HOME\"/.sshclaude/\(chatID)" }
 
     // MARK: - scripts
@@ -104,14 +108,23 @@ public final class DurableTransport: ChatTransport {
                        _ done: @escaping (_ state: String, _ lines: Int) -> Void) {
         var l = launch()
         l.resume = resume
-        let script = Self.setupScript(chatID: chatID, launch: l, attachOnly: attachOnly)
-        utility(ClaudeCommand.loginWrap(script), nil) { result in
+        let command: String, input: Data?
+        if l.windows {
+            command = WindowsDurable.stdinCommand
+            input = WindowsDurable.stdinPayload(
+                WindowsDurable.setupScript(chatID: chatID, launch: l, attachOnly: attachOnly))
+        } else {
+            command = ClaudeCommand.loginWrap(
+                Self.setupScript(chatID: chatID, launch: l, attachOnly: attachOnly))
+            input = nil
+        }
+        utility(command, input) { result in
             switch result {
             case .failure(let e):
                 done("unreachable:\(e.localizedDescription)", 0)
             case .success(let out):
                 var state = "error", lines = 0
-                for line in out.split(separator: "\n") {
+                for line in PowerShell.clean(out).split(separator: "\n") {
                     if line.hasPrefix("state=") { state = String(line.dropFirst(6)) }
                     if line.hasPrefix("lines=") { lines = Int(line.dropFirst(6)) ?? 0 }
                 }
@@ -124,8 +137,6 @@ public final class DurableTransport: ChatTransport {
 
     public func open(resume: String?) {
         if let direct { direct.open(resume: resume); return }
-        // tmux is what keeps Claude Code alive, and Windows has none
-        if launch().windows { fallBack(resume: resume); return }
         // a restart ends the old Claude Code first; starting before that is
         // done would attach to it again, with its old flags
         if killing {
@@ -165,7 +176,6 @@ public final class DurableTransport: ChatTransport {
 
     public func attachIfRunning(_ done: @escaping (Bool) -> Void) {
         guard direct == nil, !isOpen else { done(isOpen); return }
-        if launch().windows { done(false); return }
         // This is only a look. It must not count as "open": a message sent
         // while it is under way has to start Claude Code, not sit in the queue
         // behind a probe that will answer "nothing running". If that happens,
@@ -212,9 +222,11 @@ public final class DurableTransport: ChatTransport {
         stopReader()
         if endRemote {
             killing = true
-            utility(ClaudeCommand.loginWrap(
-                "\(ClaudeCommand.pathFallback); tmux kill-session -t '=\(session)' 2>/dev/null; true"),
-                nil) { [weak self] _ in
+            let kill = windows
+                ? WindowsDurable.killCommand(chatID: chatID)
+                : ClaudeCommand.loginWrap(
+                    "\(ClaudeCommand.pathFallback); tmux kill-session -t '=\(session)' 2>/dev/null; true")
+            utility(kill, nil) { [weak self] _ in
                 guard let self else { return }
                 self.killing = false
                 let next = self.openAfterKill
@@ -232,7 +244,9 @@ public final class DurableTransport: ChatTransport {
         let lines = queued
         queued = []
         let data = Data((lines.joined(separator: "\n") + "\n").utf8)
-        utility("cat >> \(dir)/in.jsonl", data) { [weak self] result in
+        let append = windows ? WindowsDurable.appendCommand(chatID: chatID)
+                             : "cat >> \(dir)/in.jsonl"
+        utility(append, data) { [weak self] result in
             guard let self, case .failure(let e) = result else { return }
             // keep them for the reconnect, and report the drop
             self.queued = lines + self.queued
@@ -251,7 +265,9 @@ public final class DurableTransport: ChatTransport {
             onProgress?(linesRead)
         }
         buffer = LineBuffer()
-        let c = makeChannel("tail -n +\(linesRead + 1) -f \(dir)/out.jsonl")
+        let c = makeChannel(windows
+            ? WindowsDurable.readCommand(chatID: chatID, fromLine: linesRead + 1, follow: true)
+            : "tail -n +\(linesRead + 1) -f \(dir)/out.jsonl")
         c.onStdout = { [weak self, weak c] data in
             guard let self, self.reader === c else { return }
             for line in self.buffer.append(data) { self.consume(line) }
@@ -281,7 +297,10 @@ public final class DurableTransport: ChatTransport {
     /// Read what is left in out.jsonl once, without following it. For when
     /// Claude Code is no longer running but wrote more than was read.
     private func catchUp(generation mine: Int, _ done: @escaping () -> Void) {
-        utility("tail -n +\(linesRead + 1) \(dir)/out.jsonl", nil) { [weak self] result in
+        let tail = windows
+            ? WindowsDurable.readCommand(chatID: chatID, fromLine: linesRead + 1, follow: false)
+            : "tail -n +\(linesRead + 1) \(dir)/out.jsonl"
+        utility(tail, nil) { [weak self] result in
             guard let self, self.generation == mine else { return }
             if case .success(let text) = result {
                 // the last piece is either empty or a line still being written
@@ -320,9 +339,13 @@ public final class DurableTransport: ChatTransport {
     private func claudeExited(code: Int32) {
         stopReader()
         guard code != 0 else { onClosed?(0); return }
-        utility("tail -n 4 \(dir)/err.log 2>/dev/null", nil) { [weak self] result in
+        let tail = windows ? WindowsDurable.errorTailCommand(chatID: chatID)
+                           : "tail -n 4 \(dir)/err.log 2>/dev/null"
+        utility(tail, nil) { [weak self] result in
             if case .success(let text) = result {
-                for line in text.split(separator: "\n") { self?.onStderr?(String(line)) }
+                for line in PowerShell.clean(text).split(separator: "\n") {
+                    self?.onStderr?(String(line))
+                }
             }
             self?.onClosed?(code)
         }

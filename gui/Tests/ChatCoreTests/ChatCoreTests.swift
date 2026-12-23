@@ -459,6 +459,38 @@ final class ChatCoreTests: XCTestCase {
         transport.close(endRemote: false)
     }
 
+    /// "Send now" hands the message to the running Claude Code. Nothing is
+    /// interrupted or restarted, so its agents keep working.
+    func testSteeringSendsWithoutStoppingTheTurn() {
+        let fake = FakeTransport()
+        let engine = ChatEngine(transport: fake)
+        XCTAssertFalse(engine.steer("too early"), "no turn to receive it")
+        engine.send("one")
+        XCTAssertTrue(engine.steer("and also this"))
+        XCTAssertEqual(engine.state, .working)
+        XCTAssertTrue(fake.isOpen)
+        XCTAssertEqual(fake.sent.count, 2)
+        XCTAssertTrue(fake.sent[1].contains("and also this"))
+        XCTAssertFalse(fake.sent.contains { $0.contains("interrupt") })
+    }
+
+    /// An interrupt Claude Code has acknowledged is not followed by ending
+    /// Claude Code after the short grace period.
+    func testAcknowledgedInterruptIsNotCutShort() {
+        let fake = FakeTransport()
+        let engine = ChatEngine(transport: fake)
+        engine.interruptGrace = 0.05
+        engine.acknowledgedGrace = 30
+        engine.send("one")
+        engine.stop()
+        fake.onLine?(#"{"type":"control_response","response":{"subtype":"success","request_id":"stop-1","response":{}}}"#)
+        let done = expectation(description: "grace over")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { done.fulfill() }
+        wait(for: [done], timeout: 2)
+        XCTAssertTrue(fake.isOpen)
+        XCTAssertEqual(engine.state, .working)
+    }
+
     func testLiveModeAndModelLines() throws {
         let mode = ClaudeCommand.setModeLine(requestID: "m1", preset: .readOnly)
         XCTAssertTrue(mode.contains(#""subtype":"set_permission_mode""#))
@@ -604,5 +636,46 @@ final class PowerShellTests: XCTestCase {
     func testExitMarkerNamesTheRealFailure() {
         XCTAssertEqual(ChatEngine.explain(exit: 1, stderr: ["shh-exit:97"]),
                        "That folder doesn't exist on the server.")
+    }
+}
+
+final class WindowsDurableTests: XCTestCase {
+    private let launch = ClaudeLaunch(projectDir: "C:\\Users\\me\\it's here", windows: true)
+
+    /// On Windows the durable transport sends PowerShell, never sh or tmux,
+    /// and the long setup script travels on stdin, not the command line.
+    func testWindowsChatIsStartedDetached() throws {
+        var commands: [String] = [], inputs: [Data?] = []
+        let transport = DurableTransport(
+            chatID: "ABCDEF12", linesRead: 0, launch: { self.launch },
+            makeChannel: { ProcessChannel(executable: "/bin/sh", arguments: ["-c", $0]) },
+            utility: { command, input, _ in commands.append(command); inputs.append(input) })
+        transport.open(resume: "S1")
+        XCTAssertEqual(commands, [WindowsDurable.stdinCommand])
+        XCTAssertLessThan(commands[0].count, 2000, "has to fit a cmd.exe command line")
+        let payload = try XCTUnwrap(inputs[0])
+        let script = String(decoding: try XCTUnwrap(Data(base64Encoded: payload)), as: UTF8.self)
+        XCTAssertTrue(script.contains(".sshclaude\\abcdef12"))
+        XCTAssertTrue(script.contains("Win32_Process -MethodName Create"))
+        XCTAssertTrue(script.contains("'C:\\Users\\me\\it''s here'"))
+        XCTAssertFalse(script.contains("new-session"))
+        transport.close(endRemote: false)
+    }
+
+    func testAttachOnlyNeverStartsAnything() {
+        let s = WindowsDurable.setupScript(chatID: "abc", launch: launch, attachOnly: true)
+        XCTAssertTrue(s.hasSuffix("'state=none'"))
+        XCTAssertFalse(s.contains("MethodName Create"))
+    }
+
+    func testRunnerCarriesTheLaunchCommand() {
+        let r = WindowsDurable.runner(chatID: "abc", launch: launch)
+        let inner = PowerShell.command(ClaudeCommand.windowsScript(launch))
+        XCTAssertTrue(r.contains(String(inner.dropFirst("powershell ".count))))
+        XCTAssertTrue(r.contains("shh_exit"))
+    }
+
+    func testChatIDCannotLeaveItsFolder() {
+        XCTAssertEqual(WindowsDurable.safe("..\\..\\AB-12';x"), "ab-12")
     }
 }

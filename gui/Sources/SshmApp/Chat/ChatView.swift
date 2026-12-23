@@ -312,7 +312,7 @@ final class ChatView: ThemedView {
         queueLabel.truncates(.byTruncatingTail)
         queueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         sendNow.onClick = { [weak self] in self?.controller.sendQueuedNow() }
-        sendNow.toolTip = "Stop what Claude is doing and send this now"
+        sendNow.toolTip = "Send this to Claude now. It reads it at its next step; nothing is stopped."
         unqueue.onClick = { [weak self] in self?.controller.clearQueue() }
         queueStrip.setViews([queueLabel, sendNow, unqueue], in: .leading)
         queueStrip.spacing = Space.sm

@@ -265,6 +265,20 @@ public final class ChatEngine {
         state = .working
     }
 
+    /// Hand Claude a message while it is working, without stopping anything.
+    /// Claude Code reads it at its next step and carries on with it in mind;
+    /// agents and background tasks keep running. False when no turn is under
+    /// way to receive it.
+    @discardableResult
+    public func steer(_ text: String) -> Bool {
+        guard state == .working, transport.isOpen else { return false }
+        let line = ClaudeCommand.userLine(text)
+        note(.sent, line)
+        transport.send(line)
+        emit([transcript.addUser(text)])
+        return true
+    }
+
     /// Change the permission mode of the running Claude Code at once, even
     /// mid-turn. False when nothing is running; the next start reads it then.
     @discardableResult
@@ -299,9 +313,26 @@ public final class ChatEngine {
 
         // Not every version honours the interrupt. If the turn is still going
         // after the grace period, close the channel; the next message resumes.
-        let thisTurn = turn
-        queue.asyncAfter(deadline: .now() + interruptGrace) { [weak self] in
+        // That ends Claude Code and every agent and background task with it,
+        // so a Claude Code that has said it is stopping gets far longer.
+        let stopID = "stop-\(requestCounter)"
+        endIfStillWorking(turn: turn, stopID: stopID, after: interruptGrace, final: false)
+    }
+
+    /// Stop requests Claude Code has acknowledged.
+    private var acknowledgedStops: Set<String> = []
+    /// How long an acknowledged interrupt gets on top of the grace period.
+    public var acknowledgedGrace: TimeInterval = 60
+
+    private func endIfStillWorking(turn thisTurn: Int, stopID: String,
+                                   after delay: TimeInterval, final: Bool) {
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.turn == thisTurn, self.state == .working else { return }
+            if !final, self.acknowledgedStops.contains(stopID) {
+                self.endIfStillWorking(turn: thisTurn, stopID: stopID,
+                                       after: self.acknowledgedGrace, final: true)
+                return
+            }
             self.transport.close(endRemote: true)
             self.emit(self.transcript.endTurn() + [self.transcript.addNotice("Stopped.")])
             self.state = .idle
@@ -447,6 +478,9 @@ public final class ChatEngine {
             return
         }
         emit(changes)
+        if case .controlResponse(let id, let ok) = event, ok, id.hasPrefix("stop-") {
+            acknowledgedStops.insert(id)
+        }
         if case .unsupportedRequest(let id, _) = event {
             let reply = ClaudeCommand.unsupportedResponse(requestID: id)
             note(.sent, reply)

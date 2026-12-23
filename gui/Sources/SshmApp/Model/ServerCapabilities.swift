@@ -53,9 +53,16 @@ enum ServerCapabilities {
         case .success(let out):
             return out.contains("Windows") ? .windows : .posix
         case .failure(let e):
-            // 255 is ssh itself failing: nothing was learned about the server
-            if case RemoteExec.RemoteError.exited(let code, _) = e, code != 255 { return .posix }
-            return nil
+            // Only a shell saying it has no `cmd` proves this is not Windows.
+            // Every other failure is the connection's: ssh could not get in
+            // (255), or sshpass gave up on a wrong password or a host key
+            // nobody has accepted yet (1 to 6). Those say nothing about the
+            // server, and guessing here sent sh scripts to Windows machines.
+            guard case RemoteExec.RemoteError.exited(let code, let said) = e else { return nil }
+            let text = said.lowercased()
+            let noSuchCommand = code == 127 || text.contains("not found")
+                || text.contains("unknown command")
+            return noSuchCommand ? .posix : nil
         }
     }
 
