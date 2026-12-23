@@ -95,7 +95,7 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
         Theme.apply(to: terminal, hue: spec.accent)
         terminal.uploadTarget = { [weak self] in
             guard let self, self.state == .running else { return nil }
-            return (self.controlPath, self.server.target,
+            return (self.controlPath, self.server,
                     ServerCapabilities.isWindows(self.server))
         }
         terminal.onStatus = { [weak self] text, isError in

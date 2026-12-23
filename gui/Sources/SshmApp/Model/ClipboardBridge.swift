@@ -69,11 +69,21 @@ enum ClipboardBridge {
         return rep.representation(using: .png, properties: [:])
     }
 
+    /// How an upload reaches the server: over the session's connection when
+    /// that is there to share, and otherwise by opening one with the server's
+    /// own key or password, which the sftp step that follows then rides (sftp
+    /// in batch mode can't answer a password prompt itself). Sharing only,
+    /// with nothing to log in with, failed with "Permission denied" beside a
+    /// working session whenever the session's connection could not be shared.
+    private static func reach(_ server: Server, controlPath: String) -> [String] {
+        RemoteExec.options(for: server, controlPath: controlPath, master: true)
+    }
+
     /// Upload PNG bytes and call back on the main queue with the remote path.
     ///
-    /// Rides the session's existing control socket, so there is no second
-    /// handshake and no second password prompt.
-    static func upload(_ data: Data, controlPath: String, target: String,
+    /// Rides the session's existing control socket, so there is normally no
+    /// second handshake and no second password prompt.
+    static func upload(_ data: Data, controlPath: String, server: Server,
                        windows: Bool = false,
                        completion: @escaping (Result<String, Error>) -> Void) {
         let name = "clip-\(Self.stamp()).png"
@@ -82,7 +92,7 @@ enum ClipboardBridge {
             // as a file over sftp instead of down a pipe
             let local = FileManager.default.temporaryDirectory.appendingPathComponent(name)
             do { try data.write(to: local) } catch { completion(.failure(error)); return }
-            windowsUpload([local], folder: nil, controlPath: controlPath, target: target) {
+            windowsUpload([local], folder: nil, controlPath: controlPath, server: server) {
                 try? FileManager.default.removeItem(at: local)
                 completion($0.flatMap { paths in
                     paths.first.map { .success($0) } ?? .failure(Failure.uploadFailed(""))
@@ -93,37 +103,15 @@ enum ClipboardBridge {
         let script = "d=${XDG_CACHE_HOME:-$HOME/.cache}/sshm-clip; mkdir -p \"$d\" && "
                    + "cat > \"$d/\(name)\" && printf '%s' \"$d/\(name)\""
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            let p = Process()
-            let stdin = Pipe(), out = Pipe(), err = Pipe()
-            p.executableURL = URL(fileURLWithPath: Tools.ssh)
-            p.arguments = ["-S", controlPath, "-o", "BatchMode=yes", target, script]
-            p.standardInput = stdin
-            p.standardOutput = out
-            p.standardError = err
-
-            do { try p.run() } catch {
-                DispatchQueue.main.async { completion(.failure(error)) }
-                return
-            }
-            stdin.fileHandleForWriting.write(data)
-            try? stdin.fileHandleForWriting.close()
-
-            let path = String(data: out.fileHandleForReading.readDataToEndOfFile(),
-                              encoding: .utf8) ?? ""
-            let errText = String(data: err.fileHandleForReading.readDataToEndOfFile(),
-                                 encoding: .utf8) ?? ""
-            p.waitUntilExit()
-
-            DispatchQueue.main.async {
+        RemoteExec.run(Tools.ssh, args: ["-p", server.port] + reach(server, controlPath: controlPath)
+                                        + [server.target, script],
+                       password: server.password, input: data) { result in
+            switch result {
+            case .success(let path):
                 let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-                if p.terminationStatus == 0, !trimmed.isEmpty {
-                    completion(.success(trimmed))
-                } else {
-                    completion(.failure(Failure.uploadFailed(
-                        errText.components(separatedBy: "\n")
-                            .filter { !$0.isEmpty }.last ?? "")))
-                }
+                completion(trimmed.isEmpty ? .failure(Failure.uploadFailed("")) : .success(trimmed))
+            case .failure(let e):
+                completion(.failure(Failure.uploadFailed(e.localizedDescription)))
             }
         }
     }
@@ -156,21 +144,21 @@ enum ClipboardBridge {
     ///
     /// Each drop gets a directory of its own so the original names survive and
     /// two drops of `notes.txt` can't overwrite each other.
-    static func upload(files urls: [URL], controlPath: String, target: String,
+    static func upload(files urls: [URL], controlPath: String, server: Server,
                        windows: Bool = false,
                        completion: @escaping (Result<[String], Error>) -> Void) {
         if windows {
             windowsUpload(urls, folder: "drop-\(Self.stamp())", controlPath: controlPath,
-                          target: target, completion: completion)
+                          server: server, completion: completion)
             return
         }
         let script = "d=${XDG_CACHE_HOME:-$HOME/.cache}/sshm-clip/drop-\(Self.stamp()); "
                    + "mkdir -p \"$d\" && printf '%s' \"$d\""
-        // ride the session's master: no handshake, and no password to supply
-        let mux = ["-o", "ControlPath=\(controlPath)", "-o", "ControlMaster=no",
-                   "-o", "BatchMode=yes"]
+        let mux = reach(server, controlPath: controlPath)
+        let target = server.target
 
-        RemoteExec.run(Tools.ssh, args: mux + [target, script], password: nil) { made in
+        RemoteExec.run(Tools.ssh, args: ["-p", server.port] + mux + [target, script],
+                       password: server.password) { made in
             let dir: String
             switch made {
             case .failure(let e): completion(.failure(e)); return
@@ -183,7 +171,7 @@ enum ClipboardBridge {
                 "put -r \(RemoteFiles.sftpQuote($0.path)) \(RemoteFiles.sftpQuote($1))"
             }
             let input = Data((batch.joined(separator: "\n") + "\n").utf8)
-            RemoteExec.run(Tools.sftp, args: mux + ["-b", "-", target],
+            RemoteExec.run(Tools.sftp, args: ["-P", server.port] + mux + ["-b", "-", target],
                            password: nil, input: input) { sent in
                 completion(sent.map { _ in remote })
             }
@@ -209,15 +197,16 @@ enum ClipboardBridge {
     /// Make `~\.cache\sshm-clip[\<folder>]` on a Windows server, then send the
     /// files there over sftp. Calls back with their paths as Windows spells them.
     private static func windowsUpload(_ urls: [URL], folder: String?, controlPath: String,
-                                      target: String,
+                                      server: Server,
                                       completion: @escaping (Result<[String], Error>) -> Void) {
         let sub = ".cache\\sshm-clip" + (folder.map { "\\" + $0 } ?? "")
         let script = PowerShell.utility(
             "$d=Join-Path $HOME \(PowerShell.quote(sub));"
             + "[IO.Directory]::CreateDirectory($d)|Out-Null;[Console]::Out.Write($d)")
-        let mux = ["-o", "ControlPath=\(controlPath)", "-o", "ControlMaster=no",
-                   "-o", "BatchMode=yes"]
-        RemoteExec.run(Tools.ssh, args: mux + [target, script], password: nil) { made in
+        let mux = reach(server, controlPath: controlPath)
+        let target = server.target
+        RemoteExec.run(Tools.ssh, args: ["-p", server.port] + mux + [target, script],
+                       password: server.password) { made in
             let dir: String
             switch made {
             case .failure(let e): completion(.failure(e)); return
@@ -230,7 +219,7 @@ enum ClipboardBridge {
                     + RemoteFiles.sftpQuote(PowerShell.slashPath(dir) + "/" + $0.lastPathComponent)
             }
             let input = Data((batch.joined(separator: "\n") + "\n").utf8)
-            RemoteExec.run(Tools.sftp, args: mux + ["-b", "-", target],
+            RemoteExec.run(Tools.sftp, args: ["-P", server.port] + mux + ["-b", "-", target],
                            password: nil, input: input) { sent in
                 completion(sent.map { _ in urls.map { dir + "\\" + $0.lastPathComponent } })
             }

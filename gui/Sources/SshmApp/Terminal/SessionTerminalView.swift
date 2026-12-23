@@ -5,7 +5,7 @@ import SwiftTerm
 /// paste and drag-and-drop. Text pastes behave exactly as before.
 final class SessionTerminalView: LocalProcessTerminalView {
     /// Supplied by the session: where to upload, and how to report.
-    var uploadTarget: (() -> (controlPath: String, target: String, windows: Bool)?)?
+    var uploadTarget: (() -> (controlPath: String, server: Server, windows: Bool)?)?
     var onStatus: ((String, Bool) -> Void)?
     /// Something on the far side wants attention: (title, body, kind).
     var onNotify: ((String, String, NotificationKind) -> Void)?
@@ -188,7 +188,7 @@ final class SessionTerminalView: LocalProcessTerminalView {
         busy = true
         onStatus?("Uploading image…", false)
 
-        ClipboardBridge.upload(data, controlPath: dest.controlPath, target: dest.target,
+        ClipboardBridge.upload(data, controlPath: dest.controlPath, server: dest.server,
                                windows: dest.windows) {
             [weak self] result in
             guard let self else { return }
@@ -213,7 +213,7 @@ final class SessionTerminalView: LocalProcessTerminalView {
         onStatus?("Uploading \(what)…", false)
 
         ClipboardBridge.upload(files: urls, controlPath: dest.controlPath,
-                               target: dest.target, windows: dest.windows) { [weak self] result in
+                               server: dest.server, windows: dest.windows) { [weak self] result in
             guard let self else { return }
             self.busy = false
             switch result {
