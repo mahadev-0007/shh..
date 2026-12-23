@@ -167,13 +167,35 @@ enum ClipboardBridge {
                 guard !dir.isEmpty else { completion(.failure(Failure.uploadFailed(""))); return }
             }
             let remote = urls.map { RemoteFiles.join(dir, $0.lastPathComponent) }
-            let batch = zip(urls, remote).map {
-                "put -r \(RemoteFiles.sftpQuote($0.path)) \(RemoteFiles.sftpQuote($1))"
-            }
-            let input = Data((batch.joined(separator: "\n") + "\n").utf8)
-            RemoteExec.run(Tools.sftp, args: ["-P", server.port] + mux + ["-b", "-", target],
-                           password: nil, input: input) { sent in
+            copy(urls, into: dir, legacy: nil, server: server, options: mux) { sent in
                 completion(sent.map { _ in remote })
+            }
+        }
+    }
+
+    /// Copy local files or folders into a folder on the server with scp.
+    ///
+    /// scp and not `sftp -b`: batch mode switches password login off, so sftp
+    /// worked only while it could share a connection. On a server that won't
+    /// share one, scp can still log in with the saved password or key.
+    ///
+    /// `legacy` is the same folder spelt for the older scp protocol, tried
+    /// when the first attempt fails, for servers without an sftp service.
+    private static func copy(_ urls: [URL], into dir: String, legacy: String?,
+                             server: Server, options: [String],
+                             completion: @escaping (Result<Void, Error>) -> Void) {
+        let base = ["-r", "-P", server.port] + options + ["-o", "LogLevel=ERROR"]
+        let files = urls.map(\.path)
+        let dest = "\(server.target):\(dir)/"
+        RemoteExec.run(Tools.scp, args: base + files + [dest], password: server.password) { sent in
+            guard case .failure = sent, let legacy else {
+                completion(sent.map { _ in () }); return
+            }
+            RemoteExec.run(Tools.scp, args: ["-O"] + base + files + ["\(server.target):\(legacy)/"],
+                           password: server.password) { again in
+                // the first failure is the one worth reading if both fail
+                if case .success = again { completion(.success(())) }
+                else { completion(sent.map { _ in () }) }
             }
         }
     }
@@ -214,13 +236,9 @@ enum ClipboardBridge {
                 dir = out.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !dir.isEmpty else { completion(.failure(Failure.uploadFailed(""))); return }
             }
-            let batch = urls.map {
-                "put -r \(RemoteFiles.sftpQuote($0.path)) "
-                    + RemoteFiles.sftpQuote(PowerShell.slashPath(dir) + "/" + $0.lastPathComponent)
-            }
-            let input = Data((batch.joined(separator: "\n") + "\n").utf8)
-            RemoteExec.run(Tools.sftp, args: ["-P", server.port] + mux + ["-b", "-", target],
-                           password: nil, input: input) { sent in
+            let slashed = PowerShell.slashPath(dir)
+            copy(urls, into: slashed, legacy: String(slashed.dropFirst()),
+                 server: server, options: mux) { sent in
                 completion(sent.map { _ in urls.map { dir + "\\" + $0.lastPathComponent } })
             }
         }

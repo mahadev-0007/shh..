@@ -14,6 +14,7 @@ enum Tools {
     static let ssh = which("ssh") ?? "/usr/bin/ssh"
     static let sshpass = which("sshpass")
     static let sftp = which("sftp") ?? "/usr/bin/sftp"
+    static let scp = which("scp") ?? "/usr/bin/scp"
 
     static func which(_ name: String) -> String? {
         let dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "")
