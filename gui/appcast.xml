@@ -5,6 +5,28 @@
         <description>Updates for ArkConnect</description>
         <language>en</language>
         <item>
+            <title>1.6.4</title>
+            <pubDate>Wed, 23 Dec 2026 14:25:38 +0000</pubDate>
+            <sparkle:version>104</sparkle:version>
+            <sparkle:shortVersionString>1.6.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+
+Dropping or pasting files into a session works on servers that won't
+share a connection.
+
+- **Uploads log in by themselves.** A dropped or pasted file could fail
+  with "Permission denied" or "Connection closed" beside a session that
+  was working. The transfer now uses scp, which signs in with the server's
+  saved password or key when it can't share the session's connection.
+- **Servers without a file-transfer service.** If the first attempt
+  fails on a Windows server, shh tries again with the older copy method.]]></description>
+            <enclosure url="https://github.com/mahadev-0007/shh../releases/download/v1.6.4/shh-1.6.4.zip"
+                       length="7167631"
+                       type="application/octet-stream"
+                       sparkle:edSignature="ca6Q8zk3Hg9B9hDnujXQuAreqKvUjOVCmMnyy4lhLosIqNGqOIY7ANVkZrlcKGpkHFiZowslFK6kpVSngf5LDA==" />
+        </item>
+        <item>
             <title>1.6.3</title>
             <pubDate>Wed, 23 Dec 2026 14:20:45 +0000</pubDate>
             <sparkle:version>101</sparkle:version>
