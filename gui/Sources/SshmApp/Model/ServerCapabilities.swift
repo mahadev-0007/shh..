@@ -19,18 +19,35 @@ enum ServerCapabilities {
 
     private static var systems: [String: RemoteOS] = [:]
     private static var waiting: [String: [(RemoteOS?) -> Void]] = [:]
-    private static let defaultsKey = "serverOS"
+    private static let defaultsKey = "serverOS.v2"
+    private static let oldDefaultsKey = "serverOS"
+
+    /// Answers saved by 1.6.0 and 1.6.1 can't all be trusted: a login that
+    /// failed was written down as "not Windows", and nothing asked again.
+    /// Keep the Windows ones, which were only ever recorded from the server's
+    /// own reply, and let every other server be asked once more.
+    private static let saved: [String: String] = {
+        let d = UserDefaults.standard
+        if let now = d.dictionary(forKey: defaultsKey) as? [String: String] { return now }
+        let old = d.dictionary(forKey: oldDefaultsKey) as? [String: String] ?? [:]
+        let kept = old.filter { $0.value == RemoteOS.windows.rawValue }
+        d.set(kept, forKey: defaultsKey)
+        return kept
+    }()
 
     /// nil until the server has been asked once. The answer is kept between
     /// runs, so only the very first connection to a server waits for it.
     static func os(_ server: Server) -> RemoteOS? {
         let k = key(server)
         if let known = systems[k] { return known }
-        let saved = (UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String])?[k]
-        let os = saved.flatMap(RemoteOS.init(rawValue:))
+        let os = saved[k].flatMap(RemoteOS.init(rawValue:))
         if let os { systems[k] = os }
         return os
     }
+
+    /// A session sent an sh script and the far side answered that it has no
+    /// `exec`: that is cmd.exe or PowerShell talking, whatever was believed.
+    static func foundWindows(_ server: Server) { remember(.windows, for: server) }
 
     static func isWindows(_ server: Server) -> Bool { os(server) == .windows }
 
@@ -38,7 +55,7 @@ enum ServerCapabilities {
         let k = key(server)
         guard systems[k] != os else { return }
         systems[k] = os
-        var all = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] ?? [:]
+        var all = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String] ?? saved
         all[k] = os.rawValue
         UserDefaults.standard.set(all, forKey: defaultsKey)
     }

@@ -163,6 +163,18 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
         connect()
     }
 
+    /// The launch in flight sent an sh script, so a Windows shell would choke
+    /// on its first word.
+    private var sentShScript = false
+    /// The reply to a launch says the server is Windows after all.
+    private var windowsReplied: Bool {
+        guard sentShScript, let head = terminal.head,
+              let text = String(data: head, encoding: .utf8) else { return false }
+        // cmd.exe: 'exec' is not recognized as an internal or external command
+        // PowerShell: The term 'exec' is not recognized as the name of a cmdlet
+        return text.contains("'exec' is not recognized")
+    }
+
     /// True while the terminal runs the bare first connection, which only
     /// gets the link up so the server can be asked what it is.
     private var greeting = false
@@ -201,12 +213,18 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
         // like claude and codex either refuse to start or render garbage.
         tmuxName = greeting ? nil : durableName
         let windows = ServerCapabilities.isWindows(server)
+        sentShScript = false
+        terminal.head = nil
         if greeting {
             // `exit` means the same in sh, cmd.exe and PowerShell
             args += [server.target, "exit"]
         } else if let script = Shell.remoteScript(path: spec.path, agent: spec.agent,
                                            durableName: tmuxName, windows: windows) {
             args += ["-t", server.target, script]
+            if !windows {
+                sentShScript = true
+                terminal.head = Data()
+            }
         } else {
             args.append(server.target)
             if spec.path != nil || spec.agent?.command.isEmpty == false {
@@ -456,6 +474,22 @@ final class SSHSession: NSObject, LocalProcessTerminalViewDelegate {
                 return
             }
         }
+        if windowsReplied, !terminated {
+            // What was believed about this server was wrong. Remember the
+            // truth and start again in its language. Once: after this the
+            // launch sends PowerShell, so the check cannot fire again.
+            terminal.head = nil
+            sentShScript = false
+            ServerCapabilities.foundWindows(server)
+            state = .connecting
+            emit("\r\n\u{1b}[2mThis is a Windows server. Starting again for it.\u{1b}[0m\r\n")
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.terminated, self.state == .connecting else { return }
+                self.launch()
+            }
+            return
+        }
+        terminal.head = nil
         resetTerminalModes()
         endedAt = Date()
 

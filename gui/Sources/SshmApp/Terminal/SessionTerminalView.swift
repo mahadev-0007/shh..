@@ -81,6 +81,9 @@ final class SessionTerminalView: LocalProcessTerminalView {
     /// to notice that a long-running command has gone quiet.
     override func dataReceived(slice: ArraySlice<UInt8>) {
         super.dataReceived(slice: slice)
+        if let head, head.count < Self.headLimit {
+            self.head = head + slice.prefix(Self.headLimit - head.count)
+        }
         guard AppModel.shared.settings.notifyOnIdle else { return }
 
         let now = Date()
@@ -104,6 +107,11 @@ final class SessionTerminalView: LocalProcessTerminalView {
             self.onNotify?(self.sessionTitle(), "Finished", .idle)
         }
     }
+
+    /// The first output of a launch, kept while non-nil. The session reads it
+    /// when a launch dies at once, to see what the far side said about it.
+    var head: Data?
+    private static let headLimit = 4096
 
     /// Sustained output before idle counts as "a long run".
     private static let burstMin: TimeInterval = 3
