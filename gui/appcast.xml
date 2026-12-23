@@ -5,6 +5,32 @@
         <description>Updates for ArkConnect</description>
         <language>en</language>
         <item>
+            <title>1.6.3</title>
+            <pubDate>Wed, 23 Dec 2026 14:20:45 +0000</pubDate>
+            <sparkle:version>101</sparkle:version>
+            <sparkle:shortVersionString>1.6.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+
+Fixes for Windows servers: chats that never answered, and drops that
+failed with "Permission denied".
+
+- **Dropping or pasting a file into a session.** The upload could fail
+  with "Permission denied" beside a session that was working, because it
+  had no way to log in when it couldn't share the session's connection.
+  It now opens its own connection with the server's saved key or password.
+- **Chats start on stricter Windows machines.** The helper that keeps a
+  chat alive no longer runs from a script file, which some Windows
+  machines refuse by policy.
+- **A chat that can't start says so.** If that helper stops without
+  finishing, the chat now ends with an error within a few seconds instead
+  of sitting on "Working…".]]></description>
+            <enclosure url="https://github.com/mahadev-0007/shh../releases/download/v1.6.3/shh-1.6.3.zip"
+                       length="7167310"
+                       type="application/octet-stream"
+                       sparkle:edSignature="gXSjcaDf2WMl2XE8LUanX81vCMx2OLsUsEVgdX9AgisPWIGyRb5AEbn0KvZxvMgCJO7J089qSiRW2fZm/S7HCQ==" />
+        </item>
+        <item>
             <title>1.6.2</title>
             <pubDate>Wed, 23 Dec 2026 13:39:15 +0000</pubDate>
             <sparkle:version>97</sparkle:version>
