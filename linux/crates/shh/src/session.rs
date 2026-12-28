@@ -61,6 +61,8 @@ pub struct Session {
     pub tmux_name: RefCell<Option<String>>,
     pub needs_attention: Cell<bool>,
     pid: Cell<i32>,
+    /// The launch under way sent a script written for a Unix shell.
+    sent_sh: Cell<bool>,
     // "went quiet" detection: a sustained burst of output, then silence
     last_output: Cell<Option<Instant>>,
     burst_start: Cell<Option<Instant>>,
@@ -139,6 +141,7 @@ impl Session {
             tmux_name: RefCell::new(None),
             needs_attention: Cell::new(false),
             pid: Cell::new(0),
+            sent_sh: Cell::new(false),
             last_output: Cell::new(None),
             burst_start: Cell::new(None),
             idle_armed: Cell::new(false),
@@ -308,6 +311,7 @@ impl Session {
         }
         let pid = self.spec.project_id.as_ref()?;
         if !self.settings().durable_sessions
+            || shh_remote::capabilities::is_windows(&self.spec.server)
             || shh_remote::capabilities::has_tmux(&self.spec.server) == Some(false)
         {
             return None;
@@ -356,7 +360,11 @@ impl Session {
         let voice = settings.voice_input.then_some(shh_sharing::voice::REMOTE_BIN);
         let has_work = self.spec.path.is_some()
             || self.spec.agent.as_ref().map(|a| !a.command.is_empty()).unwrap_or(false);
-        let script = if self.spec.tmux_name.is_some() && !has_work {
+        // a Windows server has no sh, exec or tmux: it gets PowerShell
+        let windows = shh_remote::capabilities::is_windows(server);
+        let script = if windows {
+            shell::windows_script(self.spec.path.as_deref(), self.spec.agent.as_ref())
+        } else if self.spec.tmux_name.is_some() && !has_work {
             // attaching to a session someone left running
             durable.as_deref().filter(|n| shell::is_safe(n)).map(|n| {
                 shell::tmux_wrap(&format!("{} -l", "${SHELL:-/bin/sh}"), n, None)
@@ -369,6 +377,7 @@ impl Session {
                 voice,
             )
         };
+        self.sent_sh.set(script.is_some() && !windows);
         match script {
             // A remote command needs an explicit pty: without -t, full-screen
             // agents either refuse to start or render garbage.
@@ -499,6 +508,59 @@ impl Session {
         );
         if self.app.borrow().is_none() {
             return; // closed by the user
+        }
+        // A Windows server cannot read a script written for a Unix shell.
+        // cmd.exe says so in words we know; PowerShell fails in its own ways,
+        // so a script that ended at once is followed by asking the server
+        // what it is. Either way it is remembered, and the session starts
+        // again with the right script.
+        let server = &self.spec.server;
+        if self.sent_sh.replace(false) && shh_remote::capabilities::os_known(server).is_none() {
+            let shown = self.term.text_format(vte::Format::Text).unwrap_or_default();
+            if shown.contains(shell::WINDOWS_TELL) {
+                shh_remote::capabilities::found_windows(server);
+                self.restart_for_windows();
+                return;
+            }
+            if self.last_launch.get().elapsed().as_secs() < 20 {
+                let (server, cp) = (server.clone(), self.control_path.clone());
+                let me = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    let windows = gio::spawn_blocking(move || {
+                        shh_remote::capabilities::ask_os(&server, &cp)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    let Some(s) = me.upgrade() else { return };
+                    if windows == Some(true) {
+                        s.restart_for_windows();
+                    } else {
+                        s.finish_exit(raw);
+                    }
+                });
+                return;
+            }
+        }
+        self.finish_exit(raw);
+    }
+
+    fn restart_for_windows(self: &Rc<Self>) {
+        if self.app.borrow().is_none() {
+            return;
+        }
+        self.emit("\r\n\x1b[33mThis is a Windows server. Starting again for it.\x1b[0m\r\n\r\n");
+        let me = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(s) = me.upgrade() {
+                s.launch();
+            }
+        });
+    }
+
+    fn finish_exit(self: &Rc<Self>, raw: i32) {
+        if self.app.borrow().is_none() {
+            return; // closed while the server was being asked
         }
         let status = ExitStatus::from_raw(raw);
         // A session that held for a while and then dropped is a fresh failure.

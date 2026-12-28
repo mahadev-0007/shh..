@@ -9,7 +9,13 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 pub const APP_ID: &str = "io.github.mahadev_0007.shh";
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The release this was built for. The package scripts pass it in, since the
+/// Mac and Ubuntu apps share one version number; a plain `cargo build` falls
+/// back to the crate's own.
+pub const VERSION: &str = match option_env!("SHH_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 pub const REPO: &str = "mahadev-0007/shh..";
 
 /// How to run this program again. In the self-contained build the real

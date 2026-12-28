@@ -15,6 +15,8 @@ ARCH=$(dpkg --print-architecture)
 MULTI=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
 TARGET="${CARGO_TARGET_DIR:-target}"
 
+# the app shows this as its version and compares it with the latest release
+export SHH_VERSION="$VERSION"
 cargo build --release -p shh
 BIN="$TARGET/release/shh"
 

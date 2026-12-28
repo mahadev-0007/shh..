@@ -854,8 +854,8 @@ final class ChatView: ThemedView {
     // MARK: - input
 
     private func submit(_ text: String) -> Bool {
-        // a message typed while Claude is busy waits its turn; the controller
-        // queues it. A shell command runs right away, alongside.
+        // a message typed while Claude is busy is handed to it mid-turn (a
+        // command waits its turn). A shell command runs right away, alongside.
         controller.submit(text, attachments: composer.attachments)
         return true
     }

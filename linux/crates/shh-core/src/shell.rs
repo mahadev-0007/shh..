@@ -142,6 +142,132 @@ pub fn remote_script(
     Some(format!("exec {run}"))
 }
 
+// MARK: Windows servers
+//
+// A Windows server's shell is cmd.exe or PowerShell, neither of which knows
+// `exec` or `sh`. The script goes over as one base64 word that PowerShell
+// decodes itself, so no shell on the way can take it apart. Ported from the
+// Mac app's PowerShell.swift and Shell.windowsScript.
+
+/// A single-quoted PowerShell string. The curly quotes count as quotes to its
+/// parser too, so they are doubled as well.
+pub fn ps_quote(s: &str) -> String {
+    let mut out = String::from("'");
+    for ch in s.chars() {
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(ch);
+        }
+        out.push(ch);
+    }
+    out.push('\'');
+    out
+}
+
+fn starts_with_drive(s: &str) -> bool {
+    let c: Vec<char> = s.chars().take(3).collect();
+    if c.len() < 2 || !c[0].is_ascii_alphabetic() || c[1] != ':' {
+        return false;
+    }
+    c.len() == 2 || c[2] == '\\' || c[2] == '/'
+}
+
+/// The way Windows spells a path: `C:\Users\me\app`. Takes any spelling,
+/// including the `/C:/Users/me/app` that sftp uses.
+pub fn ps_native_path(p: &str) -> String {
+    let mut s = p.replace('/', "\\");
+    if s.starts_with('\\') && starts_with_drive(&s[1..]) {
+        s.remove(0);
+    }
+    // "C:" alone means "wherever I last was on C:", not its top folder
+    if s.chars().count() == 2 && starts_with_drive(&s) {
+        s.push('\\');
+    }
+    s
+}
+
+/// A path as a PowerShell expression. A leading `~` becomes `$HOME`.
+pub fn ps_path_expr(p: &str) -> String {
+    let n = ps_native_path(p);
+    if n == "~" || n == "~\\" {
+        return "$HOME".into();
+    }
+    if let Some(rest) = n.strip_prefix("~\\") {
+        return format!("(Join-Path $HOME {})", ps_quote(rest));
+    }
+    ps_quote(&n)
+}
+
+/// The command line that runs a PowerShell script, whatever the server's
+/// default shell is.
+pub fn ps_command(script: &str, flags: &[&str]) -> String {
+    use base64::Engine;
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let mut parts: Vec<String> = vec!["powershell".into(), "-NoLogo".into()];
+    parts.extend(flags.iter().map(|f| f.to_string()));
+    parts.extend([
+        "-OutputFormat".into(),
+        "Text".into(),
+        "-EncodedCommand".into(),
+        base64::engine::general_purpose::STANDARD.encode(bytes),
+    ]);
+    parts.join(" ")
+}
+
+/// What a Windows server prints when it is handed the script for a Unix one.
+pub const WINDOWS_TELL: &str = "'exec' is not recognized";
+
+/// `remote_script` for a Windows server: go to the folder, run the agent, and
+/// stay at a PowerShell prompt afterwards when the agent keeps its shell.
+/// There is no tmux there, so nothing durable.
+pub fn windows_script(path: Option<&str>, agent: Option<&AgentDef>) -> Option<String> {
+    let keep = keep_shell(agent);
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(p) = path.filter(|p| !p.is_empty()) {
+        if !is_safe(p) {
+            return None;
+        }
+        // a failed cd must not run the agent somewhere else: stop there, at a
+        // prompt when the agent keeps its shell, so the reason stays on screen
+        lines.push(format!(
+            "try {{ Set-Location -LiteralPath {} -ErrorAction Stop }} \
+             catch {{ Write-Host $_.Exception.Message -ForegroundColor Red; {} }}",
+            ps_path_expr(p),
+            if keep { "return" } else { "exit 1" }
+        ));
+    }
+    let command = agent.map(|a| a.command.trim_matches(' ')).unwrap_or("");
+    if !command.is_empty() {
+        if !is_safe(command) {
+            return None;
+        }
+        if let Some(exe) = command.split(' ').find(|s| !s.is_empty()) {
+            if !exe.starts_with('$') && !exe.starts_with('&') && !exe.contains('=') {
+                let hint = format!(
+                    "{exe} isn't on the PATH of this server. Install it there, \
+                     or give its full path in Settings > Agents."
+                );
+                lines.push(format!(
+                    "if (-not (Get-Command {} -ErrorAction SilentlyContinue)) \
+                     {{ Write-Host {} -ForegroundColor Yellow }}",
+                    ps_quote(exe),
+                    ps_quote(&hint)
+                ));
+            }
+        }
+        lines.push(command.to_string());
+        if !keep {
+            lines.push("exit $LASTEXITCODE".into());
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    // -NoExit is "drop to a prompt afterwards"; the profile loads, as it
+    // would in a window opened on the machine itself
+    let flags: &[&str] = if keep { &["-NoExit"] } else { &[] };
+    Some(ps_command(&lines.join("\n"), flags))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +342,44 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "it's-ok");
+    }
+
+    fn decode(cmd: &str) -> String {
+        use base64::Engine;
+        let b64 = cmd.rsplit(' ').next().unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        let units: Vec<u16> = bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        String::from_utf16(&units).unwrap()
+    }
+
+    #[test]
+    fn powershell_quoting_and_paths() {
+        assert_eq!(ps_quote("it's"), "'it''s'");
+        assert_eq!(ps_native_path("/C:/Users/me/app"), "C:\\Users\\me\\app");
+        assert_eq!(ps_native_path("C:"), "C:\\");
+        assert_eq!(ps_path_expr("~"), "$HOME");
+        assert_eq!(ps_path_expr("~/a b"), "(Join-Path $HOME 'a b')");
+        assert_eq!(ps_path_expr("C:\\x"), "'C:\\x'");
+    }
+
+    #[test]
+    fn windows_script_has_no_sh_in_it() {
+        let a = agent("claude", true);
+        let s = windows_script(Some("C:\\Users\\me\\proj"), Some(&a)).unwrap();
+        assert!(s.starts_with("powershell -NoLogo -NoExit -OutputFormat Text -EncodedCommand "));
+        assert!(!s.contains("exec"));
+        let script = decode(&s);
+        assert!(script.contains("Set-Location -LiteralPath 'C:\\Users\\me\\proj'"));
+        assert!(script.ends_with("\nclaude"));
+    }
+
+    #[test]
+    fn windows_script_exits_with_the_agent_when_no_shell_is_kept() {
+        let a = agent("htop", false);
+        let s = windows_script(None, Some(&a)).unwrap();
+        assert!(!s.contains("-NoExit"));
+        assert!(decode(&s).ends_with("htop\nexit $LASTEXITCODE"));
+        assert!(windows_script(None, None).is_none());
+        assert!(windows_script(Some("a\nb"), None).is_none());
     }
 }

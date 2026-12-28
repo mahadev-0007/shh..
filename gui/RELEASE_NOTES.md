@@ -1,11 +1,18 @@
-# shh 1.6.4
+# shh 1.6.5
 
-Dropping or pasting files into a session works on servers that won't
-share a connection.
+Follow-up messages reach Claude while it is still working, and the Ubuntu
+app can open projects on Windows servers.
 
-- **Uploads log in by themselves.** A dropped or pasted file could fail
-  with "Permission denied" or "Connection closed" beside a session that
-  was working. The transfer now uses scp, which signs in with the server's
-  saved password or key when it can't share the session's connection.
-- **Servers without a file-transfer service.** If the first attempt
-  fails on a Windows server, shh tries again with the older copy method.
+- **Messages sent mid-turn.** A message you send while Claude is working
+  is handed to it straight away, so it folds it into the answer it is
+  already writing instead of finishing without it and starting over.
+  Slash commands still wait for the turn to end.
+- **Ubuntu: Windows servers.** Opening a project on a Windows server
+  failed with "'exec' is not recognized". The Ubuntu app now sends
+  PowerShell to a Windows server. The first connection to one fails once,
+  says "This is a Windows server", and starts again by itself; after
+  that it connects correctly. The file browser and uploads are not yet
+  adapted for Windows servers on Ubuntu.
+- **Ubuntu: the right version number.** The app showed "1.3.1" and kept
+  offering an update whatever was installed. It now shows the release
+  it came from.

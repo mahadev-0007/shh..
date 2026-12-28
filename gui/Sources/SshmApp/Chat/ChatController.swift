@@ -389,7 +389,8 @@ final class ChatController {
         }
     }
 
-    /// Messages typed while Claude was busy, sent in order as turns finish.
+    /// Commands typed while Claude was busy, and messages that could not be
+    /// handed to it mid-turn, sent in order as turns finish.
     private(set) var queued: [String] = []
     /// Don't wait for the turn to end: hand Claude the next queued message
     /// now. Nothing is interrupted. Claude Code reads it at its next step, so
@@ -455,20 +456,25 @@ final class ChatController {
     }
 
     func sendToClaude(_ text: String) {
-        if engine.state == .working {
-            queued.append(text)
-            view.refreshQueue()
-            return
-        }
         if case .disconnected = engine.state {
+            // the turn that was running when the connection dropped may still
+            // be going on the server; the message joins it below
             engine.reconnect()
-            // the turn that was running when the connection dropped is still
-            // going on the server; this message waits behind it
-            if engine.state == .working {
+        }
+        if engine.state == .working {
+            // Claude Code takes a message mid-turn: it reads it at its next
+            // step and carries on with it in mind, as its own terminal does.
+            // Holding it back until the turn ends would make Claude finish
+            // without it and then start over. A command is not something to
+            // fold into a turn, so it waits; so does anything that could not
+            // be handed over.
+            if !queued.isEmpty || text.hasPrefix("/") || !engine.steer(text) {
                 queued.append(text)
                 view.refreshQueue()
-                return
+            } else {
+                updateRecord { $0.lastUsed = Date().timeIntervalSince1970 }
             }
+            return
         }
         engine.send(text)
         updateRecord {

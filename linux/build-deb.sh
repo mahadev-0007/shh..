@@ -19,6 +19,8 @@ fi
 [ -n "$VERSION" ] || { echo "could not work out the version"; exit 1; }
 ARCH=$(dpkg --print-architecture)
 
+# the app shows this as its version and compares it with the latest release
+export SHH_VERSION="$VERSION"
 cargo build --release -p shh
 BIN="${CARGO_TARGET_DIR:-$HERE/target}/release/shh"
 [ -x "$BIN" ] || { echo "no binary at $BIN"; exit 1; }
