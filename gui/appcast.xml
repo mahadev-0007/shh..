@@ -5,6 +5,31 @@
         <description>Updates for ArkConnect</description>
         <language>en</language>
         <item>
+            <title>1.6.6</title>
+            <pubDate>Mon, 28 Dec 2026 09:14:03 +0000</pubDate>
+            <sparkle:version>110</sparkle:version>
+            <sparkle:shortVersionString>1.6.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+
+The Ubuntu app's file browser and folder picker work on Windows servers.
+
+- **Ubuntu: browsing a Windows server.** Choosing a project folder on a
+  Windows server failed with "…operable program or batch file". The
+  folder picker and the file browser now list Windows folders, starting
+  in your home folder, with the drives one level above `C:`. New folder,
+  rename, delete, upload and download work there too.
+- **Ubuntu: Windows servers are recognised sooner.** Opening the folder
+  picker asks the server what it is, so a project made that way connects
+  correctly the first time.
+- Dropping or pasting a file into a session on a Windows server is not
+  yet supported in the Ubuntu app.]]></description>
+            <enclosure url="https://github.com/mahadev-0007/shh../releases/download/v1.6.6/shh-1.6.6.zip"
+                       length="7168062"
+                       type="application/octet-stream"
+                       sparkle:edSignature="nxL+3l4dY4iH6A/g6sLOIy9oIqePWKDjMY+sSJbwmDwsGcj6EZXD4y+nA92IhHxe9vHdRzUNpuClthTneN+WCA==" />
+        </item>
+        <item>
             <title>1.6.5</title>
             <pubDate>Mon, 28 Dec 2026 09:02:40 +0000</pubDate>
             <sparkle:version>107</sparkle:version>
