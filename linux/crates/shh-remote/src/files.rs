@@ -21,11 +21,13 @@ pub struct RemoteEntry {
     pub modified: i64,
     /// `ls -l` style, e.g. "drwxr-xr-x".
     pub mode: String,
+    /// Windows marks hidden files with an attribute rather than a dot.
+    pub hidden_attribute: bool,
 }
 
 impl RemoteEntry {
     pub fn is_hidden(&self) -> bool {
-        self.name.starts_with('.')
+        self.hidden_attribute || self.name.starts_with('.')
     }
 }
 
@@ -62,6 +64,10 @@ impl RemoteFiles {
         if path.chars().count() > 1 && path.ends_with('/') {
             path.pop();
         }
+        if self.windows() {
+            let out = self.ssh_raw(&windows_list_command(&path))?;
+            return windows_parse(&out).ok_or(RemoteError::NotADirectory(path));
+        }
         match self.ssh(&list_script(&path)) {
             Err(RemoteError::Exited(9, _)) => Err(RemoteError::NotADirectory(path)),
             Err(e) => Err(e),
@@ -70,12 +76,24 @@ impl RemoteFiles {
     }
 
     pub fn make_directory(&self, path: &str) -> Result<(), RemoteError> {
+        if self.windows() {
+            let p = shell::ps_path_expr(path);
+            return self.ssh_raw(&shell::ps_utility(&format!(
+                "if(Test-Path -LiteralPath {p}){{throw 'Something with that name already exists.'}};\
+                 [IO.Directory]::CreateDirectory({p})|Out-Null"))).map(|_| ());
+        }
         self.ssh(&format!("mkdir -- {}", shell::quote(path))).map(|_| ())
     }
 
     /// Refuses to overwrite: `mv` onto an existing directory would quietly move
     /// the item *into* it instead of renaming it.
     pub fn rename(&self, from: &str, to: &str) -> Result<(), RemoteError> {
+        if self.windows() {
+            let dest = shell::ps_path_expr(to);
+            return self.ssh_raw(&shell::ps_utility(&format!(
+                "if(Test-Path -LiteralPath {dest}){{throw 'Something with that name already exists.'}};\
+                 Move-Item -LiteralPath {} -Destination {dest}", shell::ps_path_expr(from)))).map(|_| ());
+        }
         self.ssh(&rename_script(from, to)).map(|_| ())
     }
 
@@ -83,6 +101,24 @@ impl RemoteFiles {
     pub fn delete(&self, paths: &[String]) -> Result<(), RemoteError> {
         if paths.is_empty() {
             return Ok(());
+        }
+        if self.windows() {
+            // A command line has a length limit (8191 characters under
+            // cmd.exe, and the script travels as base64 of UTF-16, nearly
+            // three times its size), so a long selection goes in several trips.
+            let mut batch: Vec<String> = Vec::new();
+            let mut length = 0;
+            for p in paths {
+                let q = shell::ps_path_expr(p);
+                if !batch.is_empty() && length + q.len() > 1500 {
+                    self.windows_delete(&batch)?;
+                    batch.clear();
+                    length = 0;
+                }
+                length += q.len() + 1;
+                batch.push(q);
+            }
+            return self.windows_delete(&batch);
         }
         let quoted: Vec<String> = paths.iter().map(|p| shell::quote(p)).collect();
         self.ssh(&format!("rm -rf -- {}", quoted.join(" "))).map(|_| ())
@@ -114,11 +150,39 @@ impl RemoteFiles {
         exec::ssh_script(&self.server, &self.control_path, true, script)
     }
 
+    /// What the server runs decides which commands it is sent. Asked once per
+    /// server, over this browser's connection; an unanswered question is
+    /// treated as "not Windows", as before.
+    fn windows(&self) -> bool {
+        crate::capabilities::ask_os(&self.server, &self.control_path) == Some(true)
+    }
+
+    /// A command line that is already complete, such as a PowerShell one.
+    fn ssh_raw(&self, command: &str) -> Result<String, RemoteError> {
+        let mut args = vec!["-p".to_string(), self.server.port.clone()];
+        args.extend(self.options());
+        args.push(self.server.target());
+        args.push(command.to_string());
+        exec::run(&tools::ssh(), &args, self.server.password().as_deref(), None)
+    }
+
+    fn windows_delete(&self, quoted: &[String]) -> Result<(), RemoteError> {
+        if quoted.is_empty() {
+            return Ok(());
+        }
+        self.ssh_raw(&shell::ps_utility(&format!(
+            "Remove-Item -LiteralPath {} -Recurse -Force", quoted.join(",")))).map(|_| ())
+    }
+
     /// `sftp -b` forces BatchMode, which rules out password logins. So make
     /// sure a master connection is up first (a no-op when one already is),
     /// then let sftp ride it without authenticating at all.
     fn sftp(&self, commands: &[String]) -> Result<(), RemoteError> {
-        self.ssh("true")?;
+        if self.windows() {
+            self.ssh_raw("exit")?;
+        } else {
+            self.ssh("true")?;
+        }
         let mut args = vec!["-P".to_string(), self.server.port.clone()];
         args.extend(self.options());
         args.extend(["-b".into(), "-".into(), self.server.target()]);
@@ -147,6 +211,61 @@ pub(crate) fn list_script(path: &str) -> String {
          fi\n\
          exit 0",
         shell::quote_path(path))
+}
+
+/// Lists a folder on a Windows server. Paths are spelled the way sftp spells
+/// them, `/C:/Users/me`, so the parent of `/C:/Users` is `/C:` and the parent
+/// of that is `/`, which lists the drives.
+///
+/// Prints the resolved folder, then one `mode|size|mtime|flags|name` line per
+/// entry. Flags are letters: d directory, l link, h hidden. A folder that
+/// can't be opened prints `shh:nodir` instead.
+pub(crate) fn windows_list_command(path: &str) -> String {
+    if path == "/" {
+        return shell::ps_utility(
+            "'/';[IO.DriveInfo]::GetDrives()|?{$_.IsReady}|\
+             %{'d-----|0|0|d|'+$_.Name.Substring(0,2)}");
+    }
+    shell::ps_utility(&format!(
+        "try{{Set-Location -LiteralPath {}}}catch{{'shh:nodir';exit 0}};\
+         (Get-Location).ProviderPath;$e=[datetime]'1970-01-01';\
+         foreach($i in Get-ChildItem -Force -LiteralPath .){{\
+         $f='';$s=0;if($i.PSIsContainer){{$f+='d'}}else{{$s=$i.Length}};\
+         if($i.Attributes -band 1024){{$f+='l'}};if($i.Attributes -band 2){{$f+='h'}};\
+         '{{0}}|{{1}}|{{2}}|{{3}}|{{4}}' -f $i.Mode,$s,\
+         [long]($i.LastWriteTimeUtc-$e).TotalSeconds,$f,$i.Name}}",
+        shell::ps_path_expr(path)))
+}
+
+/// None when the folder could not be opened.
+pub(crate) fn windows_parse(out: &str) -> Option<Listing> {
+    let clean = out.replace("\r\n", "\n");
+    let mut lines = clean.split('\n');
+    let first = lines.next().filter(|l| !l.is_empty() && *l != "shh:nodir")?;
+    let mut entries = Vec::new();
+    for line in lines.filter(|l| !l.is_empty()) {
+        let parts: Vec<&str> = line.splitn(5, '|').collect();
+        if parts.len() != 5 {
+            continue;
+        }
+        let flags = parts[3];
+        entries.push(RemoteEntry {
+            name: parts[4].to_string(),
+            is_dir: flags.contains('d'),
+            is_link: flags.contains('l'),
+            size: parts[1].parse().unwrap_or(0),
+            modified: parts[2].parse().unwrap_or(0),
+            mode: parts[0].to_string(),
+            hidden_attribute: flags.contains('h'),
+        });
+    }
+    entries.sort_by(|a, b| {
+        if a.is_dir != b.is_dir {
+            return if a.is_dir { Ordering::Less } else { Ordering::Greater };
+        }
+        natural_cmp(&a.name, &b.name)
+    });
+    Some(Listing { path: shell::ps_slash_path(first), entries })
 }
 
 pub(crate) fn rename_script(from: &str, to: &str) -> String {
@@ -182,6 +301,7 @@ pub(crate) fn parse(out: &str) -> Option<Listing> {
             size: parts[1].parse().unwrap_or(0),
             modified: parts[2].parse().unwrap_or(0),
             mode: parts[0].to_string(),
+            hidden_attribute: false,
         });
     }
     entries.sort_by(|a, b| {
@@ -311,6 +431,22 @@ mod tests {
         assert!(l.entries[2].is_hidden());
         assert!(parse("").is_none());
         assert_eq!(parse("/empty\n--\n").unwrap().entries.len(), 0);
+    }
+
+    #[test]
+    fn parses_a_windows_listing() {
+        let out = "C:\\Users\\dev\r\nd-----|0|1700000000|d|projects\r\n\
+                   -a----|42|1700000001||a|b.txt\r\nd--h--|0|1700000002|dh|AppData\r\n";
+        let l = windows_parse(out).unwrap();
+        assert_eq!(l.path, "/C:/Users/dev");
+        let names: Vec<&str> = l.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["AppData", "projects", "a|b.txt"]);
+        assert!(l.entries[0].is_hidden() && l.entries[0].is_dir);
+        assert_eq!(l.entries[2].size, 42);
+        assert!(windows_parse("shh:nodir\r\n").is_none());
+        assert_eq!(windows_parse("/\r\nd-----|0|0|d|C:\r\n").unwrap().entries[0].name, "C:");
+        assert_eq!(parent("/C:/Users"), "/C:");
+        assert_eq!(parent("/C:"), "/");
     }
 
     #[test]

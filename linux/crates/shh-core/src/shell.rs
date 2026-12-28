@@ -213,6 +213,39 @@ pub fn ps_command(script: &str, flags: &[&str]) -> String {
     parts.join(" ")
 }
 
+/// The way sftp spells a Windows path: `/C:/Users/me/app`. Slashes only, so
+/// the file browser can take it apart like any other path, and `/` is left
+/// free to mean "the list of drives".
+pub fn ps_slash_path(p: &str) -> String {
+    let mut s = p.replace('\\', "/");
+    if starts_with_drive(&s) {
+        s.insert(0, '/');
+    }
+    while s.chars().count() > 1 && s.ends_with('/') {
+        s.pop();
+    }
+    s
+}
+
+/// Goes first in every script that is read by the app rather than a person.
+/// Without it PowerShell reports its start-up progress as XML on stderr and
+/// writes file names in the machine's legacy code page.
+pub const PS_PRELUDE: &str = "$ProgressPreference='SilentlyContinue';\
+$u=New-Object Text.UTF8Encoding $false;\
+[Console]::OutputEncoding=$u;[Console]::InputEncoding=$u;$OutputEncoding=$u;";
+
+/// A script that runs to the end and prints what the app reads. A failure is
+/// one line on stderr and a non-zero exit.
+pub fn ps_utility(body: &str) -> String {
+    ps_command(
+        &format!(
+            "{PS_PRELUDE}$ErrorActionPreference='Stop';\
+             try{{{body}}}catch{{[Console]::Error.WriteLine($_.Exception.Message);exit 1}};exit 0"
+        ),
+        &["-NoProfile", "-NonInteractive"],
+    )
+}
+
 /// What a Windows server prints when it is handed the script for a Unix one.
 pub const WINDOWS_TELL: &str = "'exec' is not recognized";
 
@@ -360,6 +393,16 @@ mod tests {
         assert_eq!(ps_path_expr("~"), "$HOME");
         assert_eq!(ps_path_expr("~/a b"), "(Join-Path $HOME 'a b')");
         assert_eq!(ps_path_expr("C:\\x"), "'C:\\x'");
+    }
+
+    #[test]
+    fn windows_paths_the_way_sftp_spells_them() {
+        assert_eq!(ps_slash_path("C:\\Users\\me"), "/C:/Users/me");
+        assert_eq!(ps_slash_path("C:\\"), "/C:");
+        assert_eq!(ps_native_path("/C:"), "C:\\");
+        let u = decode(&ps_utility("'x'"));
+        assert!(u.starts_with("$ProgressPreference='SilentlyContinue';$u=New-Object"));
+        assert!(u.ends_with("try{'x'}catch{[Console]::Error.WriteLine($_.Exception.Message);exit 1};exit 0"));
     }
 
     #[test]
