@@ -344,3 +344,7 @@ Port forwarding, jump hosts, groups/tags, search, and importing `~/.ssh/config`.
 The clipboard bridge is macOS-only and one-directional: local image → server.
 Pulling a file back from the server, and Linux/Wayland clipboards, are not
 handled.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
